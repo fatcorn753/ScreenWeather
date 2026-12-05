@@ -37,6 +37,16 @@ struct SnowFlake {
     var interactsWithWindows: Bool
 }
 
+struct ShoveledSnowClump {
+    var x: CGFloat
+    var y: CGFloat
+    var vx: CGFloat
+    var vy: CGFloat
+    var radius: CGFloat
+    var life: CGFloat
+    var maxLife: CGFloat
+}
+
 struct LightningBolt {
     var mainPath: [CGPoint]
     var branches: [[CGPoint]]
@@ -163,6 +173,7 @@ final class WeatherEngine {
     private(set) var rainDrops: [RainDrop] = []
     private(set) var splashes: [SplashParticle] = []
     private(set) var snowFlakes: [SnowFlake] = []
+    private(set) var shoveledSnowClumps: [ShoveledSnowClump] = []
     private(set) var seasonalParticles: [SeasonalParticle] = []
     private(set) var fireflies: [Firefly] = []
     private(set) var twinkleStars: [TwinkleStar] = []
@@ -438,8 +449,19 @@ final class WeatherEngine {
 
         // 7. Update miniature town
         if settings.townEnabled {
-            town.step(dt: dt, settings: settings, umbrella: umbrella)
+            town.step(
+                dt: dt,
+                settings: settings,
+                umbrella: umbrella,
+                groundSnowHeight: { [weak self] x in self?.groundSnowHeight(at: x) ?? 0 },
+                onScoopSnow: { [weak self] x, dir in
+                    self?.scoopAndThrowSnow(at: x, direction: dir)
+                }
+            )
         }
+
+        // 8. Update shoveled snow clumps
+        updateShoveledSnowClumps(dt: dt)
     }
 
     // MARK: - Rain
@@ -791,6 +813,55 @@ final class WeatherEngine {
         guard !groundSnow.isEmpty else { return 0 }
         let idx = max(0, min(groundSnow.count - 1, Int(x / groundBucketWidth)))
         return groundSnow[idx]
+    }
+
+    private func scoopAndThrowSnow(at x: CGFloat, direction: CGFloat) {
+        guard !groundSnow.isEmpty else { return }
+        let centerIdx = max(0, min(groundSnow.count - 1, Int(x / groundBucketWidth)))
+        let scoopAmount: CGFloat = 2.6
+        var removed: CGFloat = 0
+
+        for offset in -2...2 {
+            let idx = centerIdx + offset
+            guard idx >= 0 && idx < groundSnow.count else { continue }
+            let weight: CGFloat = offset == 0 ? 1.0 : (abs(offset) == 1 ? 0.72 : 0.35)
+            let take = min(groundSnow[idx], scoopAmount * weight)
+            groundSnow[idx] -= take
+            removed += take
+        }
+
+        guard removed > 0.2 else { return }
+        let baseY = groundSnowHeight(at: x) + 4.0
+
+        // Toss a small arc of snow clumps forward and up
+        let clumpCount = Int.random(in: 4...6)
+        for _ in 0..<clumpCount {
+            guard shoveledSnowClumps.count < 140 else { break }
+            shoveledSnowClumps.append(ShoveledSnowClump(
+                x: x + CGFloat.random(in: -3...3),
+                y: baseY + CGFloat.random(in: 0...4),
+                vx: direction * CGFloat.random(in: 45...105) + CGFloat.random(in: -15...15),
+                vy: CGFloat.random(in: 95...165),
+                radius: CGFloat.random(in: 1.5...3.0),
+                life: 0,
+                maxLife: CGFloat.random(in: 0.45...0.78)
+            ))
+        }
+    }
+
+    private func updateShoveledSnowClumps(dt: CGFloat) {
+        let gravity: CGFloat = -440
+        var i = shoveledSnowClumps.count - 1
+        while i >= 0 {
+            shoveledSnowClumps[i].life += dt
+            shoveledSnowClumps[i].vy += gravity * dt
+            shoveledSnowClumps[i].x += shoveledSnowClumps[i].vx * dt
+            shoveledSnowClumps[i].y += shoveledSnowClumps[i].vy * dt
+            if shoveledSnowClumps[i].life >= shoveledSnowClumps[i].maxLife || shoveledSnowClumps[i].y < 0 {
+                shoveledSnowClumps.remove(at: i)
+            }
+            i -= 1
+        }
     }
 
     private func addGroundSnow(at x: CGFloat, amount: CGFloat) {

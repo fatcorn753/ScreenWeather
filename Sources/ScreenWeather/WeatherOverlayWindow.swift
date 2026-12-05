@@ -228,8 +228,11 @@ final class WeatherCanvasView: NSView {
         // 7. Window top-edge snow accumulation
         drawWindowSnow(in: ctx, globalOpacity: globalOpacity)
 
-        // 8. Ground snow accumulation
+        // 8. Ground snow accumulation & shoveled snow clumps
         drawGroundSnow(in: ctx, globalOpacity: globalOpacity)
+        if !engine.shoveledSnowClumps.isEmpty {
+            drawShoveledSnowClumps(in: ctx, globalOpacity: globalOpacity)
+        }
 
         // 9. Mouse umbrella & water droplets sliding/dripping from it
         if engine.umbrella.isActive {
@@ -333,6 +336,16 @@ final class WeatherCanvasView: NSView {
         ctx.addPath(path)
         ctx.setFillColor(NSColor(calibratedRed: 0.94, green: 0.97, blue: 1.0, alpha: 0.88 * globalOpacity).cgColor)
         ctx.fillPath()
+        ctx.restoreGState()
+    }
+
+    private func drawShoveledSnowClumps(in ctx: CGContext, globalOpacity: CGFloat) {
+        ctx.saveGState()
+        for c in engine.shoveledSnowClumps {
+            let fade = max(0, 1.0 - (c.life / c.maxLife))
+            ctx.setFillColor(NSColor(calibratedRed: 0.95, green: 0.98, blue: 1.0, alpha: fade * 0.92 * globalOpacity).cgColor)
+            ctx.fillEllipse(in: CGRect(x: c.x - c.radius, y: c.y - c.radius, width: c.radius * 2, height: c.radius * 2))
+        }
         ctx.restoreGState()
     }
 

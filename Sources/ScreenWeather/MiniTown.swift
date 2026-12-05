@@ -59,6 +59,10 @@ struct TownPerson {
     var shelteredAmount: CGFloat = 0  // 0...1 when sharing the mouse umbrella
     var heartPhase: CGFloat = 0
     var buildingSnowmanID: UUID? = nil
+    var isShoveling: Bool = false
+    var shovelPhase: CGFloat = 0
+    var shovelDuration: CGFloat = 0
+    var didScoopThisCycle: Bool = false
 }
 
 enum CatCoat {
@@ -152,6 +156,7 @@ final class MiniTownEngine {
         snowmen.removeAll()
         for i in 0..<people.count {
             people[i].buildingSnowmanID = nil
+            people[i].isShoveling = false
         }
     }
 
@@ -178,7 +183,13 @@ final class MiniTownEngine {
         return nil
     }
 
-    func step(dt: CGFloat, settings: WeatherSettingsSnapshot, umbrella: UmbrellaState) {
+    func step(
+        dt: CGFloat,
+        settings: WeatherSettingsSnapshot,
+        umbrella: UmbrellaState,
+        groundSnowHeight: (CGFloat) -> CGFloat,
+        onScoopSnow: (CGFloat, CGFloat) -> Void
+    ) {
         guard size.width > 0 else { return }
 
         // 1. Update roof & tree snow accumulation / melting
@@ -264,6 +275,26 @@ final class MiniTownEngine {
                 // Pause happily under the user's umbrella
                 p.pauseTimer = 0.25
                 p.buildingSnowmanID = nil
+                p.isShoveling = false
+            } else if p.isShoveling {
+                let targetX = p.x + p.direction * 9
+                let snowHere = groundSnowHeight(targetX)
+                p.shovelDuration -= dt
+                if snowHere < 4.0 || p.shovelDuration <= 0 || settings.weather.isRainy {
+                    p.isShoveling = false
+                } else {
+                    // Cycle 0 ... 2*pi: scoop at bottom, toss snow upward around pi
+                    let prevPhase = p.shovelPhase
+                    p.shovelPhase += dt * 5.2
+                    if p.shovelPhase >= 2 * .pi {
+                        p.shovelPhase -= 2 * .pi
+                        p.didScoopThisCycle = false
+                    }
+                    if !p.didScoopThisCycle && prevPhase < .pi * 0.95 && p.shovelPhase >= .pi * 0.95 {
+                        p.didScoopThisCycle = true
+                        onScoopSnow(targetX, p.direction)
+                    }
+                }
             } else if let smID = p.buildingSnowmanID {
                 // Actively building a snowman
                 if let smIdx = snowmen.firstIndex(where: { $0.id == smID }), !snowmen[smIdx].isComplete && isSnowing {
@@ -279,8 +310,15 @@ final class MiniTownEngine {
             } else if p.pauseTimer > 0 {
                 p.pauseTimer = max(0, p.pauseTimer - dt)
             } else {
-                // Chance to start building a snowman when snowing
-                if isSnowing && snowmen.count < 4 && snowmanSpawnCooldown <= 0 && p.x > 60 && p.x < size.width - 60 {
+                // Check if snow is deep enough here to start shoveling!
+                let activeShovelers = people.filter { $0.isShoveling }.count
+                let snowAhead = groundSnowHeight(p.x + p.direction * 9)
+                if !settings.weather.isRainy && snowAhead >= 9.5 && activeShovelers < 3 && CGFloat.random(in: 0...1) < dt * 0.65 {
+                    p.isShoveling = true
+                    p.shovelPhase = 0
+                    p.shovelDuration = CGFloat.random(in: 4.5...9.0)
+                    p.didScoopThisCycle = false
+                } else if isSnowing && snowmen.count < 4 && snowmanSpawnCooldown <= 0 && p.x > 60 && p.x < size.width - 60 {
                     let tooClose = snowmen.contains(where: { abs($0.x - p.x) < 120 })
                     if !tooClose {
                         let sm = TownSnowman(
@@ -295,7 +333,7 @@ final class MiniTownEngine {
                     }
                 }
 
-                if p.buildingSnowmanID == nil {
+                if p.buildingSnowmanID == nil && !p.isShoveling {
                     if !settings.weather.isRainy && CGFloat.random(in: 0...1) < dt * 0.06 {
                         p.pauseTimer = CGFloat.random(in: 1.5...3.5)
                     } else {
@@ -1013,15 +1051,16 @@ final class MiniTownEngine {
         let baseX = p.x
         let baseY = groundY
         let h = p.height
-        let stride = p.pauseTimer > 0 ? 0 : sin(p.walkPhase) * 3.2
-        let bob = p.pauseTimer > 0 ? 0 : abs(cos(p.walkPhase)) * 1.1
+        let stride = (p.pauseTimer > 0 || p.isShoveling || p.buildingSnowmanID != nil) ? 0 : sin(p.walkPhase) * 3.2
+        let bob = (p.pauseTimer > 0 || p.isShoveling) ? 0 : abs(cos(p.walkPhase)) * 1.1
 
         ctx.saveGState()
         ctx.setLineCap(.round)
         ctx.setLineJoin(.round)
 
-        // Slight lean forward in snow/blizzard
-        let leanX: CGFloat = weather.isSnowy ? p.direction * 1.6 : 0
+        // Slight lean forward in snow/blizzard or when shoveling
+        let shovelLean: CGFloat = p.isShoveling ? p.direction * (1.8 + cos(p.shovelPhase) * 1.4) : 0
+        let leanX: CGFloat = p.isShoveling ? shovelLean : (weather.isSnowy ? p.direction * 1.6 : 0)
 
         let hipY = baseY + h * 0.40 + bob
         let shoulderY = baseY + h * 0.76 + bob
@@ -1052,6 +1091,34 @@ final class MiniTownEngine {
         let headR: CGFloat = 2.5
         ctx.setFillColor(NSColor(calibratedWhite: 0.16, alpha: alpha * 0.95).cgColor)
         ctx.fillEllipse(in: CGRect(x: baseX + leanX - headR, y: headY - headR, width: headR * 2, height: headR * 2))
+
+        // Snow shovel animation when shoveling snow!
+        if p.isShoveling {
+            // 0 = low scoop, pi = high toss
+            let lift = (1.0 - cos(p.shovelPhase)) * 0.5 // 0 ... 1
+            let handX = baseX + leanX + p.direction * (2.5 + lift * 2.0)
+            let handY = shoulderY - 1.5 + lift * 2.5
+            let bladeX = baseX + p.direction * (8.5 + lift * 3.0)
+            let bladeY = baseY + 1.0 + lift * 8.5
+
+            // Shovel handle
+            ctx.setStrokeColor(NSColor(calibratedRed: 0.72, green: 0.56, blue: 0.36, alpha: alpha * 0.95).cgColor)
+            ctx.setLineWidth(1.4)
+            ctx.beginPath()
+            ctx.move(to: CGPoint(x: handX - p.direction * 2.0, y: handY + 1.2))
+            ctx.addLine(to: CGPoint(x: bladeX, y: bladeY))
+            ctx.strokePath()
+
+            // Red plastic snow shovel blade
+            ctx.setFillColor(NSColor(calibratedRed: 0.90, green: 0.24, blue: 0.24, alpha: alpha * 0.95).cgColor)
+            ctx.fill(CGRect(x: bladeX - 2.6, y: bladeY - 1.5, width: 5.2, height: 3.2))
+
+            // Little mound of snow on the blade during the lift
+            if lift > 0.12 && lift < 0.88 {
+                ctx.setFillColor(NSColor(calibratedRed: 0.96, green: 0.98, blue: 1.0, alpha: alpha * 0.95).cgColor)
+                ctx.fillEllipse(in: CGRect(x: bladeX - 2.2, y: bladeY + 0.5, width: 4.4, height: 3.0))
+            }
+        }
 
         // Mini umbrella when raining
         if p.umbrellaOpen > 0.05 {
