@@ -18,6 +18,21 @@ mkdir -p "$APP_BUNDLE/Contents/MacOS" "$APP_BUNDLE/Contents/Resources"
 cp "$BUILD_DIR/$APP_NAME" "$APP_BUNDLE/Contents/MacOS/$APP_NAME"
 chmod +x "$APP_BUNDLE/Contents/MacOS/$APP_NAME"
 
+# Generate AppIcon.icns
+ICON_TMP="$(mktemp -d)"
+ICONSET="$ICON_TMP/AppIcon.iconset"
+BASE_PNG="$ICON_TMP/icon_1024.png"
+mkdir -p "$ICONSET"
+
+swift "$PROJECT_DIR/scripts/generate_icon.swift" "$BASE_PNG"
+for sz in 16 32 128 256 512; do
+    sips -z "$sz" "$sz" "$BASE_PNG" --out "$ICONSET/icon_${sz}x${sz}.png" >/dev/null
+    sz2=$((sz * 2))
+    sips -z "$sz2" "$sz2" "$BASE_PNG" --out "$ICONSET/icon_${sz}x${sz}@2x.png" >/dev/null
+done
+iconutil -c icns "$ICONSET" -o "$APP_BUNDLE/Contents/Resources/AppIcon.icns"
+rm -rf "$ICON_TMP"
+
 cat > "$APP_BUNDLE/Contents/Info.plist" <<'EOF'
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -27,6 +42,8 @@ cat > "$APP_BUNDLE/Contents/Info.plist" <<'EOF'
     <string>ja</string>
     <key>CFBundleExecutable</key>
     <string>ScreenWeather</string>
+    <key>CFBundleIconFile</key>
+    <string>AppIcon</string>
     <key>CFBundleIdentifier</key>
     <string>com.artistme.ScreenWeather</string>
     <key>CFBundleInfoDictionaryVersion</key>
@@ -36,9 +53,9 @@ cat > "$APP_BUNDLE/Contents/Info.plist" <<'EOF'
     <key>CFBundlePackageType</key>
     <string>APPL</string>
     <key>CFBundleShortVersionString</key>
-    <string>1.0.0</string>
+    <string>1.1.0</string>
     <key>CFBundleVersion</key>
-    <string>1</string>
+    <string>2</string>
     <key>LSMinimumSystemVersion</key>
     <string>14.0</string>
     <key>LSUIElement</key>

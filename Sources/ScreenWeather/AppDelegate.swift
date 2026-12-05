@@ -5,11 +5,13 @@ import SwiftUI
 @MainActor
 final class AppDelegate: NSObject, NSApplicationDelegate {
     private let state = WeatherState()
+    private let liveWeatherService = LiveWeatherService()
     private var statusItem: NSStatusItem!
     private var popover: NSPopover!
     private var overlayWindows: [WeatherOverlayWindow] = []
     private var cancellables = Set<AnyCancellable>()
-    private var eventMonitor: Any?
+    private var hotKey: GlobalHotKey?
+    private var liveWeatherTimer: Timer?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.setActivationPolicy(.accessory)
@@ -17,13 +19,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         setupStatusBar()
         setupOverlays()
         setupObservers()
+        setupHotKey()
+
+        if state.liveWeatherSyncEnabled {
+            startLiveWeatherSync()
+        }
     }
 
     func applicationWillTerminate(_ notification: Notification) {
+        liveWeatherTimer?.invalidate()
         tearDownOverlays()
-        if let monitor = eventMonitor {
-            NSEvent.removeMonitor(monitor)
-        }
     }
 
     private func setupStatusBar() {
@@ -39,10 +44,23 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         popover.behavior = .transient
         popover.animates = true
         popover.contentViewController = NSHostingController(
-            rootView: ControlPanelView(state: state) {
-                NSApp.terminate(nil)
-            }
+            rootView: ControlPanelView(
+                state: state,
+                onRefreshLiveWeather: { [weak self] in
+                    self?.fetchLiveWeatherNow()
+                },
+                onQuit: {
+                    NSApp.terminate(nil)
+                }
+            )
         )
+    }
+
+    private func setupHotKey() {
+        // Cmd + Shift + W toggles weather On / Off from anywhere
+        hotKey = GlobalHotKey { [weak self] in
+            self?.state.toggleOnOff()
+        }
     }
 
     private func setupObservers() {
@@ -53,17 +71,32 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             }
             .store(in: &cancellables)
 
+        state.$liveWeatherSyncEnabled
+            .dropFirst()
+            .receive(on: RunLoop.main)
+            .sink { [weak self] enabled in
+                guard let self else { return }
+                if enabled {
+                    self.startLiveWeatherSync()
+                } else {
+                    self.stopLiveWeatherSync()
+                }
+            }
+            .store(in: &cancellables)
+
         state.lightningTrigger
             .receive(on: RunLoop.main)
             .sink { [weak self] in
                 guard let self else { return }
-                // Trigger lightning on the screen containing the mouse, or the first screen
-                let mouse = NSEvent.mouseLocation
-                if let target = self.overlayWindows.first(where: { $0.targetScreen.frame.contains(mouse) }) {
-                    target.canvasView.triggerLightning()
-                } else {
-                    self.overlayWindows.first?.canvasView.triggerLightning()
-                }
+                self.activeScreenOverlay()?.canvasView.triggerLightning()
+            }
+            .store(in: &cancellables)
+
+        state.meteorTrigger
+            .receive(on: RunLoop.main)
+            .sink { [weak self] in
+                guard let self else { return }
+                self.activeScreenOverlay()?.canvasView.triggerMeteor()
             }
             .store(in: &cancellables)
 
@@ -80,6 +113,46 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             name: NSApplication.didChangeScreenParametersNotification,
             object: nil
         )
+    }
+
+    private func activeScreenOverlay() -> WeatherOverlayWindow? {
+        let mouse = NSEvent.mouseLocation
+        return overlayWindows.first(where: { $0.targetScreen.frame.contains(mouse) }) ?? overlayWindows.first
+    }
+
+    private func startLiveWeatherSync() {
+        liveWeatherTimer?.invalidate()
+        fetchLiveWeatherNow()
+        let timer = Timer(timeInterval: 900, repeats: true) { [weak self] _ in
+            Task { @MainActor in
+                self?.fetchLiveWeatherNow()
+            }
+        }
+        RunLoop.main.add(timer, forMode: .common)
+        liveWeatherTimer = timer
+    }
+
+    private func stopLiveWeatherSync() {
+        liveWeatherTimer?.invalidate()
+        liveWeatherTimer = nil
+        state.liveWeatherStatus = ""
+    }
+
+    private func fetchLiveWeatherNow() {
+        state.liveWeatherStatus = "取得中..."
+        Task {
+            do {
+                let report = try await liveWeatherService.fetchCurrentWeather()
+                guard state.liveWeatherSyncEnabled else { return }
+                state.weather = report.weatherType
+                state.intensity = report.intensity
+                state.wind = report.windNormalized
+                state.liveWeatherStatus = "\(report.city): \(report.description) \(Int(report.temperatureC.rounded()))℃"
+            } catch {
+                guard state.liveWeatherSyncEnabled else { return }
+                state.liveWeatherStatus = "取得失敗（オフライン）"
+            }
+        }
     }
 
     private func updateStatusIcon(for weather: WeatherType) {
@@ -118,6 +191,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if popover.isShown {
             popover.performClose(sender)
         } else {
+            state.refreshLaunchAtLoginStatus()
             popover.show(relativeTo: button.bounds, of: button, preferredEdge: .minY)
             popover.contentViewController?.view.window?.makeKey()
         }

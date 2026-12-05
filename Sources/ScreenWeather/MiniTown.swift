@@ -56,6 +56,27 @@ struct TownPerson {
     var umbrellaTilt: CGFloat
     var startledTimer: CGFloat    // brief speed-up on lightning
     var pauseTimer: CGFloat       // occasional brief stop
+    var shelteredAmount: CGFloat = 0  // 0...1 when sharing the mouse umbrella
+    var heartPhase: CGFloat = 0
+}
+
+struct TownCar {
+    var x: CGFloat
+    var direction: CGFloat        // +1 right, -1 left
+    var speed: CGFloat
+    var length: CGFloat
+    var height: CGFloat
+    var colorHue: CGFloat
+}
+
+struct TownTram {
+    var x: CGFloat
+    var direction: CGFloat
+    var speed: CGFloat
+    var length: CGFloat
+    var height: CGFloat
+    var active: Bool
+    var cooldown: CGFloat
 }
 
 final class MiniTownEngine {
@@ -64,6 +85,8 @@ final class MiniTownEngine {
     private(set) var lamps: [StreetLamp] = []
     private(set) var trees: [TownTree] = []
     private(set) var people: [TownPerson] = []
+    private(set) var cars: [TownCar] = []
+    private(set) var tram = TownTram(x: -120, direction: 1, speed: 52, length: 68, height: 18, active: false, cooldown: 5.0)
 
     private var windowToggleTimer: CGFloat = 0
 
@@ -118,7 +141,7 @@ final class MiniTownEngine {
         return nil
     }
 
-    func step(dt: CGFloat, settings: WeatherSettingsSnapshot) {
+    func step(dt: CGFloat, settings: WeatherSettingsSnapshot, umbrella: UmbrellaState) {
         guard size.width > 0 else { return }
 
         // 1. Update roof & tree snow accumulation / melting
@@ -154,10 +177,9 @@ final class MiniTownEngine {
 
         // 3. Update walking pedestrians
         let wantsUmbrella = settings.weather.isRainy
-        let targetUmbrellaOpen: CGFloat = wantsUmbrella ? 1.0 : 0.0
         let weatherSpeedMult: CGFloat = {
             switch settings.weather {
-            case .off: return 0.85
+            case .off, .sakura, .autumn, .fireflies, .meteor: return 0.85
             case .rain: return 1.15
             case .thunderstorm: return 1.45
             case .snow: return 0.92
@@ -168,8 +190,23 @@ final class MiniTownEngine {
         for i in 0..<people.count {
             var p = people[i]
 
-            // Smoothly open/close umbrella when weather changes
-            p.umbrellaOpen += (targetUmbrellaOpen - p.umbrellaOpen) * min(1, dt * 4.0)
+            // Check if the user is holding the mouse umbrella right over this person!
+            let underMouseUmbrella = settings.umbrellaEnabled
+                && umbrella.isActive
+                && abs(p.x - umbrella.position.x) < (umbrella.radius * 0.72)
+                && umbrella.position.y > 16
+                && umbrella.position.y < 120
+
+            if underMouseUmbrella {
+                p.shelteredAmount = min(1.0, p.shelteredAmount + dt * 3.5)
+                p.heartPhase += dt * 3.2
+            } else {
+                p.shelteredAmount = max(0.0, p.shelteredAmount - dt * 2.5)
+            }
+
+            // Close own umbrella when sharing the mouse umbrella, or when not raining
+            let targetUmbrellaOpen: CGFloat = (wantsUmbrella && !underMouseUmbrella) ? 1.0 : 0.0
+            p.umbrellaOpen += (targetUmbrellaOpen - p.umbrellaOpen) * min(1, dt * 4.5)
 
             // Tilt umbrella slightly into the wind
             let targetTilt = settings.wind * 0.32 + p.direction * 0.06
@@ -179,11 +216,13 @@ final class MiniTownEngine {
                 p.startledTimer = max(0, p.startledTimer - dt)
             }
 
-            if p.pauseTimer > 0 {
+            if underMouseUmbrella {
+                // Pause happily under the user's umbrella
+                p.pauseTimer = 0.25
+            } else if p.pauseTimer > 0 {
                 p.pauseTimer = max(0, p.pauseTimer - dt)
             } else {
-                // Rare brief stop when not raining hard
-                if settings.weather == .off && CGFloat.random(in: 0...1) < dt * 0.06 {
+                if !settings.weather.isRainy && CGFloat.random(in: 0...1) < dt * 0.06 {
                     p.pauseTimer = CGFloat.random(in: 1.5...3.5)
                 } else {
                     let rushMult: CGFloat = p.startledTimer > 0 ? 1.55 : 1.0
@@ -202,6 +241,34 @@ final class MiniTownEngine {
 
             people[i] = p
         }
+
+        // 4. Update cars
+        for i in 0..<cars.count {
+            cars[i].x += cars[i].direction * cars[i].speed * dt
+            if cars[i].direction > 0 && cars[i].x > size.width + 90 {
+                cars[i].x = -90
+            } else if cars[i].direction < 0 && cars[i].x < -90 {
+                cars[i].x = size.width + 90
+            }
+        }
+
+        // 5. Update occasional streetcar / tram
+        if tram.active {
+            tram.x += tram.direction * tram.speed * dt
+            if (tram.direction > 0 && tram.x > size.width + tram.length + 40)
+                || (tram.direction < 0 && tram.x < -tram.length - 40) {
+                tram.active = false
+                tram.cooldown = CGFloat.random(in: 12...24)
+            }
+        } else {
+            tram.cooldown -= dt
+            if tram.cooldown <= 0 {
+                tram.active = true
+                tram.direction = Bool.random() ? 1 : -1
+                tram.x = tram.direction > 0 ? -tram.length - 20 : size.width + tram.length + 20
+                tram.speed = CGFloat.random(in: 48...64)
+            }
+        }
     }
 
     // MARK: - Procedural Town Generation
@@ -211,6 +278,7 @@ final class MiniTownEngine {
         lamps.removeAll()
         trees.removeAll()
         people.removeAll()
+        cars.removeAll()
 
         // Background skyline layer (softer, slightly taller silhouettes)
         var x: CGFloat = -10
@@ -281,6 +349,21 @@ final class MiniTownEngine {
                 pauseTimer: 0
             ))
         }
+
+        // Miniature cars along the bottom road
+        let carCount = max(2, min(4, Int(width / 480)))
+        let carHues: [CGFloat] = [0.02, 0.58, 0.12, 0.35, 0.78]
+        for idx in 0..<carCount {
+            let dir: CGFloat = idx % 2 == 0 ? 1 : -1
+            cars.append(TownCar(
+                x: CGFloat.random(in: 0...width),
+                direction: dir,
+                speed: CGFloat.random(in: 62...96),
+                length: CGFloat.random(in: 24...30),
+                height: CGFloat.random(in: 9.5...11.5),
+                colorHue: carHues[idx % carHues.count]
+            ))
+        }
     }
 
     private func makeBuilding(
@@ -315,20 +398,80 @@ final class MiniTownEngine {
 
     // MARK: - Rendering
 
-    func draw(in ctx: CGContext, globalOpacity: CGFloat, weather: WeatherType, groundSnowHeight: (CGFloat) -> CGFloat) {
+    private struct TownLighting {
+        let buildingTintR: CGFloat
+        let buildingTintG: CGFloat
+        let buildingTintB: CGFloat
+        let windowLightAlpha: CGFloat
+        let lampGlowAlpha: CGFloat
+        let headlightAlpha: CGFloat
+    }
+
+    private func resolveLighting(mode: TownTimeMode, weather: WeatherType) -> TownLighting {
+        let resolved: TownTimeMode
+        if mode == .auto {
+            let hour = Calendar.current.component(.hour, from: Date())
+            if hour >= 7 && hour < 16 {
+                resolved = .day
+            } else if hour >= 16 && hour < 19 {
+                resolved = .evening
+            } else {
+                resolved = .night
+            }
+        } else {
+            resolved = mode
+        }
+
+        // Stormy weather turns on headlights/lamps slightly even in daytime
+        let stormBoost: CGFloat = (weather == .thunderstorm || weather == .blizzard || weather == .fireflies || weather == .meteor) ? 0.35 : 0.0
+
+        switch resolved {
+        case .day:
+            return TownLighting(
+                buildingTintR: 0.32, buildingTintG: 0.36, buildingTintB: 0.44,
+                windowLightAlpha: 0.14 + stormBoost * 0.6,
+                lampGlowAlpha: stormBoost * 0.7,
+                headlightAlpha: stormBoost * 0.7
+            )
+        case .evening:
+            return TownLighting(
+                buildingTintR: 0.22, buildingTintG: 0.19, buildingTintB: 0.28,
+                windowLightAlpha: 0.65,
+                lampGlowAlpha: 0.68,
+                headlightAlpha: 0.68
+            )
+        case .night, .auto:
+            return TownLighting(
+                buildingTintR: 0.10, buildingTintG: 0.12, buildingTintB: 0.18,
+                windowLightAlpha: 0.92,
+                lampGlowAlpha: 1.0,
+                headlightAlpha: 1.0
+            )
+        }
+    }
+
+    func draw(
+        in ctx: CGContext,
+        globalOpacity: CGFloat,
+        weather: WeatherType,
+        timeMode: TownTimeMode,
+        groundSnowHeight: (CGFloat) -> CGFloat
+    ) {
         let alpha = min(1.0, globalOpacity)
         guard alpha > 0.01 else { return }
+
+        let lighting = resolveLighting(mode: timeMode, weather: weather)
 
         ctx.saveGState()
 
         // 1. Background buildings
         for b in buildings where b.depthLayer == 0 {
-            drawBuilding(b, in: ctx, alpha: alpha * 0.62)
+            drawBuilding(b, in: ctx, alpha: alpha * 0.62, lighting: lighting)
         }
 
         // 2. Foreground buildings
         for b in buildings where b.depthLayer == 1 {
-            drawBuilding(b, in: ctx, alpha: alpha * 0.86)
+            drawBuilding(b, in: ctx, alpha: alpha * 0.86, lighting: lighting)
         }
 
         // 3. Trees
@@ -338,10 +481,20 @@ final class MiniTownEngine {
 
         // 4. Street lamps & warm glow
         for lamp in lamps {
-            drawStreetLamp(lamp, in: ctx, alpha: alpha)
+            drawStreetLamp(lamp, in: ctx, alpha: alpha, glowStrength: lighting.lampGlowAlpha)
         }
 
-        // 5. Walking people
+        // 5. Occasional tram
+        if tram.active {
+            drawTram(tram, in: ctx, alpha: alpha, lighting: lighting)
+        }
+
+        // 6. Miniature cars with headlights
+        for car in cars {
+            drawCar(car, in: ctx, alpha: alpha, lighting: lighting)
+        }
+
+        // 7. Walking people (with mouse-umbrella heart reactions)
         for person in people {
             let groundY = min(14, groundSnowHeight(person.x) * 0.65)
             drawPerson(person, groundY: groundY, in: ctx, alpha: alpha, weather: weather)
@@ -350,9 +503,15 @@ final class MiniTownEngine {
         ctx.restoreGState()
     }
 
-    private func drawBuilding(_ b: TownBuilding, in ctx: CGContext, alpha: CGFloat) {
+    private func drawBuilding(_ b: TownBuilding, in ctx: CGContext, alpha: CGFloat, lighting: TownLighting) {
         let bodyRect = CGRect(x: b.x, y: 0, width: b.width, height: b.height)
-        ctx.setFillColor(NSColor(calibratedRed: b.shade * 0.8, green: b.shade * 0.9, blue: b.shade * 1.25, alpha: alpha).cgColor)
+        let shadeFactor = 0.7 + b.shade * 2.5
+        ctx.setFillColor(NSColor(
+            calibratedRed: min(0.55, lighting.buildingTintR * shadeFactor),
+            green: min(0.58, lighting.buildingTintG * shadeFactor),
+            blue: min(0.66, lighting.buildingTintB * shadeFactor),
+            alpha: alpha
+        ).cgColor)
         ctx.fill(bodyRect)
 
         // Roof shape
@@ -399,7 +558,7 @@ final class MiniTownEngine {
                 let wy = padY + CGFloat(w.row) * cellH + (cellH - winH) * 0.5
                 let green = 0.76 + w.warmth * 0.16
                 let blue = 0.38 + w.warmth * 0.25
-                ctx.setFillColor(NSColor(calibratedRed: 1.0, green: green, blue: blue, alpha: alpha * 0.85).cgColor)
+                ctx.setFillColor(NSColor(calibratedRed: 1.0, green: green, blue: blue, alpha: alpha * 0.88 * lighting.windowLightAlpha).cgColor)
                 ctx.fill(CGRect(x: wx, y: wy, width: winW, height: winH))
             }
         }
@@ -453,7 +612,7 @@ final class MiniTownEngine {
         }
     }
 
-    private func drawStreetLamp(_ lamp: StreetLamp, in ctx: CGContext, alpha: CGFloat) {
+    private func drawStreetLamp(_ lamp: StreetLamp, in ctx: CGContext, alpha: CGFloat, glowStrength: CGFloat) {
         // Pole
         ctx.setStrokeColor(NSColor(calibratedWhite: 0.22, alpha: alpha * 0.9).cgColor)
         ctx.setLineWidth(1.6)
@@ -465,27 +624,185 @@ final class MiniTownEngine {
 
         let bulbCenter = CGPoint(x: lamp.x, y: lamp.height + 1.5)
 
-        // Soft warm light halo
-        let colorSpace = CGColorSpaceCreateDeviceRGB()
-        let glowColors = [
-            NSColor(calibratedRed: 1.0, green: 0.88, blue: 0.58, alpha: 0.36 * alpha).cgColor,
-            NSColor(calibratedRed: 1.0, green: 0.82, blue: 0.45, alpha: 0.10 * alpha).cgColor,
-            NSColor(calibratedRed: 1.0, green: 0.80, blue: 0.40, alpha: 0.0).cgColor
-        ] as CFArray
-        if let grad = CGGradient(colorsSpace: colorSpace, colors: glowColors, locations: [0.0, 0.45, 1.0]) {
-            ctx.drawRadialGradient(
-                grad,
-                startCenter: bulbCenter,
-                startRadius: 0,
-                endCenter: bulbCenter,
-                endRadius: 28,
-                options: []
-            )
+        // Soft warm light halo (stronger in evening/night)
+        if glowStrength > 0.05 {
+            let colorSpace = CGColorSpaceCreateDeviceRGB()
+            let glowColors = [
+                NSColor(calibratedRed: 1.0, green: 0.88, blue: 0.58, alpha: 0.38 * alpha * glowStrength).cgColor,
+                NSColor(calibratedRed: 1.0, green: 0.82, blue: 0.45, alpha: 0.11 * alpha * glowStrength).cgColor,
+                NSColor(calibratedRed: 1.0, green: 0.80, blue: 0.40, alpha: 0.0).cgColor
+            ] as CFArray
+            if let grad = CGGradient(colorsSpace: colorSpace, colors: glowColors, locations: [0.0, 0.45, 1.0]) {
+                ctx.drawRadialGradient(
+                    grad,
+                    startCenter: bulbCenter,
+                    startRadius: 0,
+                    endCenter: bulbCenter,
+                    endRadius: 30,
+                    options: []
+                )
+            }
         }
 
-        // Bright bulb dot
-        ctx.setFillColor(NSColor(calibratedRed: 1.0, green: 0.95, blue: 0.78, alpha: 0.95 * alpha).cgColor)
+        // Bulb dot
+        ctx.setFillColor(NSColor(
+            calibratedRed: 0.9 + 0.1 * glowStrength,
+            green: 0.9 + 0.05 * glowStrength,
+            blue: 0.86 - 0.08 * glowStrength,
+            alpha: (0.45 + 0.5 * glowStrength) * alpha
+        ).cgColor)
         ctx.fillEllipse(in: CGRect(x: bulbCenter.x - 2.2, y: bulbCenter.y - 2.2, width: 4.4, height: 4.4))
+    }
+
+    private func drawCar(_ car: TownCar, in ctx: CGContext, alpha: CGFloat, lighting: TownLighting) {
+        let baseY: CGFloat = 2.5
+        let w = car.length
+        let h = car.height
+        let left = car.x - w * 0.5
+        let frontX = car.direction > 0 ? (car.x + w * 0.5) : (car.x - w * 0.5)
+        let rearX = car.direction > 0 ? (car.x - w * 0.5) : (car.x + w * 0.5)
+
+        ctx.saveGState()
+
+        // Headlight cone illuminating the rain/snow ahead
+        if lighting.headlightAlpha > 0.05 {
+            let beamLen: CGFloat = 68 * car.direction
+            let beamY = baseY + h * 0.42
+            let beamPath = CGMutablePath()
+            beamPath.move(to: CGPoint(x: frontX, y: beamY + 1.5))
+            beamPath.addLine(to: CGPoint(x: frontX + beamLen, y: beamY + 14))
+            beamPath.addLine(to: CGPoint(x: frontX + beamLen, y: max(0, beamY - 9)))
+            beamPath.addLine(to: CGPoint(x: frontX, y: beamY - 1.5))
+            beamPath.closeSubpath()
+
+            ctx.saveGState()
+            ctx.addPath(beamPath)
+            ctx.clip()
+            let cs = CGColorSpaceCreateDeviceRGB()
+            let colors = [
+                NSColor(calibratedRed: 1.0, green: 0.96, blue: 0.78, alpha: 0.34 * alpha * lighting.headlightAlpha).cgColor,
+                NSColor(calibratedRed: 1.0, green: 0.95, blue: 0.72, alpha: 0.0).cgColor
+            ] as CFArray
+            if let grad = CGGradient(colorsSpace: cs, colors: colors, locations: [0.0, 1.0]) {
+                ctx.drawLinearGradient(
+                    grad,
+                    start: CGPoint(x: frontX, y: beamY),
+                    end: CGPoint(x: frontX + beamLen, y: beamY),
+                    options: []
+                )
+            }
+            ctx.restoreGState()
+        }
+
+        // Car body
+        let bodyColor = NSColor(calibratedHue: car.colorHue, saturation: 0.35, brightness: 0.28, alpha: alpha * 0.94)
+        ctx.setFillColor(bodyColor.cgColor)
+        let lowerRect = CGRect(x: left, y: baseY, width: w, height: h * 0.58)
+        ctx.addPath(CGPath(roundedRect: lowerRect, cornerWidth: 2.2, cornerHeight: 2.2, transform: nil))
+        ctx.fillPath()
+
+        // Cabin top
+        let cabinW = w * 0.54
+        let cabinX = car.x - cabinW * 0.5 - car.direction * 1.2
+        let cabinRect = CGRect(x: cabinX, y: baseY + h * 0.48, width: cabinW, height: h * 0.48)
+        ctx.addPath(CGPath(roundedRect: cabinRect, cornerWidth: 2.5, cornerHeight: 2.5, transform: nil))
+        ctx.fillPath()
+
+        // Cabin window glow
+        ctx.setFillColor(NSColor(calibratedRed: 0.85, green: 0.92, blue: 1.0, alpha: 0.35 * alpha).cgColor)
+        ctx.fill(CGRect(x: cabinX + 2.0, y: baseY + h * 0.56, width: cabinW - 4.0, height: h * 0.3))
+
+        // Wheels
+        ctx.setFillColor(NSColor(calibratedWhite: 0.08, alpha: alpha).cgColor)
+        ctx.fillEllipse(in: CGRect(x: left + 3.5, y: baseY - 2.0, width: 4.5, height: 4.5))
+        ctx.fillEllipse(in: CGRect(x: left + w - 8.0, y: baseY - 2.0, width: 4.5, height: 4.5))
+
+        // Headlight & tail light dots
+        if lighting.headlightAlpha > 0.05 {
+            ctx.setFillColor(NSColor(calibratedRed: 1.0, green: 0.98, blue: 0.82, alpha: 0.95 * alpha * lighting.headlightAlpha).cgColor)
+            ctx.fillEllipse(in: CGRect(x: frontX - 1.5, y: baseY + h * 0.32, width: 3.0, height: 2.4))
+
+            ctx.setFillColor(NSColor(calibratedRed: 1.0, green: 0.22, blue: 0.18, alpha: 0.9 * alpha * lighting.headlightAlpha).cgColor)
+            ctx.fillEllipse(in: CGRect(x: rearX - 1.3, y: baseY + h * 0.32, width: 2.6, height: 2.2))
+        }
+
+        ctx.restoreGState()
+    }
+
+    private func drawTram(_ tram: TownTram, in ctx: CGContext, alpha: CGFloat, lighting: TownLighting) {
+        let baseY: CGFloat = 3.0
+        let w = tram.length
+        let h = tram.height
+        let left = tram.x - w * 0.5
+        let frontX = tram.direction > 0 ? (tram.x + w * 0.5) : (tram.x - w * 0.5)
+
+        ctx.saveGState()
+
+        // Tram headlight cone
+        if lighting.headlightAlpha > 0.05 {
+            let beamLen: CGFloat = 80 * tram.direction
+            let beamY = baseY + 5.0
+            let beamPath = CGMutablePath()
+            beamPath.move(to: CGPoint(x: frontX, y: beamY + 2))
+            beamPath.addLine(to: CGPoint(x: frontX + beamLen, y: beamY + 16))
+            beamPath.addLine(to: CGPoint(x: frontX + beamLen, y: max(0, beamY - 10)))
+            beamPath.addLine(to: CGPoint(x: frontX, y: beamY - 2))
+            beamPath.closeSubpath()
+
+            ctx.saveGState()
+            ctx.addPath(beamPath)
+            ctx.clip()
+            let cs = CGColorSpaceCreateDeviceRGB()
+            let colors = [
+                NSColor(calibratedRed: 1.0, green: 0.95, blue: 0.72, alpha: 0.32 * alpha * lighting.headlightAlpha).cgColor,
+                NSColor(calibratedRed: 1.0, green: 0.95, blue: 0.72, alpha: 0.0).cgColor
+            ] as CFArray
+            if let grad = CGGradient(colorsSpace: cs, colors: colors, locations: [0.0, 1.0]) {
+                ctx.drawLinearGradient(
+                    grad,
+                    start: CGPoint(x: frontX, y: beamY),
+                    end: CGPoint(x: frontX + beamLen, y: beamY),
+                    options: []
+                )
+            }
+            ctx.restoreGState()
+        }
+
+        // Tram body (retro dark teal/green streetcar)
+        ctx.setFillColor(NSColor(calibratedRed: 0.14, green: 0.24, blue: 0.22, alpha: alpha * 0.95).cgColor)
+        let bodyRect = CGRect(x: left, y: baseY, width: w, height: h)
+        ctx.addPath(CGPath(roundedRect: bodyRect, cornerWidth: 3.5, cornerHeight: 3.5, transform: nil))
+        ctx.fillPath()
+
+        // Warm lit passenger windows
+        let winCount = 5
+        let winW: CGFloat = 8.5
+        let winH: CGFloat = 6.5
+        let spacing = (w - 10 - CGFloat(winCount) * winW) / CGFloat(winCount - 1)
+        let winAlpha = max(0.35, lighting.windowLightAlpha) * alpha
+        ctx.setFillColor(NSColor(calibratedRed: 1.0, green: 0.88, blue: 0.56, alpha: winAlpha).cgColor)
+        for idx in 0..<winCount {
+            let wx = left + 5 + CGFloat(idx) * (winW + spacing)
+            ctx.fill(CGRect(x: wx, y: baseY + h * 0.44, width: winW, height: winH))
+        }
+
+        // Small pantograph on roof
+        ctx.setStrokeColor(NSColor(calibratedWhite: 0.7, alpha: alpha * 0.75).cgColor)
+        ctx.setLineWidth(1.1)
+        ctx.beginPath()
+        ctx.move(to: CGPoint(x: tram.x - 4, y: baseY + h))
+        ctx.addLine(to: CGPoint(x: tram.x, y: baseY + h + 5.5))
+        ctx.addLine(to: CGPoint(x: tram.x + 4, y: baseY + h))
+        ctx.move(to: CGPoint(x: tram.x - 5, y: baseY + h + 5.5))
+        ctx.addLine(to: CGPoint(x: tram.x + 5, y: baseY + h + 5.5))
+        ctx.strokePath()
+
+        // Wheels
+        ctx.setFillColor(NSColor(calibratedWhite: 0.1, alpha: alpha).cgColor)
+        ctx.fillEllipse(in: CGRect(x: left + 10, y: baseY - 2.2, width: 4.5, height: 4.5))
+        ctx.fillEllipse(in: CGRect(x: left + w - 14.5, y: baseY - 2.2, width: 4.5, height: 4.5))
+
+        ctx.restoreGState()
     }
 
     private func drawPerson(_ p: TownPerson, groundY: CGFloat, in ctx: CGContext, alpha: CGFloat, weather: WeatherType) {
@@ -574,6 +891,29 @@ final class MiniTownEngine {
             ctx.restoreGState()
         }
 
+        // Cute floating heart when sharing the user's mouse umbrella!
+        if p.shelteredAmount > 0.15 {
+            let floatY = headY + 9.0 + sin(p.heartPhase) * 2.5
+            let heartAlpha = p.shelteredAmount * alpha * 0.95
+            drawMiniHeart(at: CGPoint(x: baseX, y: floatY), size: 4.2, in: ctx, alpha: heartAlpha)
+        }
+
+        ctx.restoreGState()
+    }
+
+    private func drawMiniHeart(at center: CGPoint, size s: CGFloat, in ctx: CGContext, alpha: CGFloat) {
+        ctx.saveGState()
+        ctx.translateBy(x: center.x, y: center.y)
+        ctx.setFillColor(NSColor(calibratedRed: 1.0, green: 0.42, blue: 0.56, alpha: alpha).cgColor)
+        let path = CGMutablePath()
+        path.move(to: CGPoint(x: 0, y: -s * 0.65))
+        path.addCurve(to: CGPoint(x: -s, y: s * 0.25), control1: CGPoint(x: -s * 0.65, y: -s * 0.2), control2: CGPoint(x: -s, y: -s * 0.1))
+        path.addArc(center: CGPoint(x: -s * 0.5, y: s * 0.25), radius: s * 0.5, startAngle: .pi, endAngle: 0, clockwise: true)
+        path.addArc(center: CGPoint(x: s * 0.5, y: s * 0.25), radius: s * 0.5, startAngle: .pi, endAngle: 0, clockwise: true)
+        path.addCurve(to: CGPoint(x: 0, y: -s * 0.65), control1: CGPoint(x: s, y: -s * 0.1), control2: CGPoint(x: s * 0.65, y: -s * 0.2))
+        path.closeSubpath()
+        ctx.addPath(path)
+        ctx.fillPath()
         ctx.restoreGState()
     }
 }

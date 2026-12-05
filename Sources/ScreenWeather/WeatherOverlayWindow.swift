@@ -83,6 +83,10 @@ final class WeatherCanvasView: NSView {
         engine.triggerLightning()
     }
 
+    func triggerMeteor() {
+        engine.triggerMeteor()
+    }
+
     func clearSnow() {
         engine.clearSnow()
     }
@@ -118,6 +122,7 @@ final class WeatherCanvasView: NSView {
             mouseInteractionEnabled: state.mouseInteractionEnabled,
             umbrellaEnabled: state.umbrellaEnabled,
             townEnabled: state.townEnabled,
+            townTimeMode: state.townTimeMode,
             snowAccumulationEnabled: state.snowAccumulationEnabled
         )
 
@@ -170,7 +175,10 @@ final class WeatherCanvasView: NSView {
             ctx.fill(bounds)
         }
 
-        // 3. Lightning bolts
+        // 3. Lightning bolts & meteors/stars
+        if !engine.twinkleStars.isEmpty || !engine.meteors.isEmpty {
+            drawStarsAndMeteors(in: ctx, globalOpacity: globalOpacity)
+        }
         if !engine.lightningBolts.isEmpty {
             drawLightning(in: ctx, globalOpacity: globalOpacity)
         }
@@ -181,6 +189,7 @@ final class WeatherCanvasView: NSView {
                 in: ctx,
                 globalOpacity: globalOpacity,
                 weather: state.weather,
+                timeMode: state.townTimeMode,
                 groundSnowHeight: { [weak engine] x in engine?.groundSnowHeight(at: x) ?? 0 }
             )
         }
@@ -195,9 +204,15 @@ final class WeatherCanvasView: NSView {
             drawSplashes(in: ctx, globalOpacity: globalOpacity)
         }
 
-        // 6. Snow flakes
+        // 6. Snow flakes, seasonal petals/leaves, and fireflies
         if !engine.snowFlakes.isEmpty {
             drawSnowFlakes(in: ctx, globalOpacity: globalOpacity)
+        }
+        if !engine.seasonalParticles.isEmpty {
+            drawSeasonalParticles(in: ctx, globalOpacity: globalOpacity)
+        }
+        if !engine.fireflies.isEmpty {
+            drawFireflies(in: ctx, globalOpacity: globalOpacity)
         }
 
         // 7. Window top-edge snow accumulation
@@ -516,6 +531,145 @@ final class WeatherCanvasView: NSView {
             let r = drip.radius
             ctx.setFillColor(NSColor(calibratedRed: 0.90, green: 0.97, blue: 1.0, alpha: a * 0.95).cgColor)
             ctx.fillEllipse(in: CGRect(x: drip.x - r, y: drip.y - r, width: r * 2, height: r * 2))
+        }
+
+        ctx.restoreGState()
+    }
+
+    private func drawSeasonalParticles(in ctx: CGContext, globalOpacity: CGFloat) {
+        let sakuraColors: [NSColor] = [
+            NSColor(calibratedRed: 1.0, green: 0.80, blue: 0.87, alpha: 1.0),
+            NSColor(calibratedRed: 1.0, green: 0.88, blue: 0.92, alpha: 1.0),
+            NSColor(calibratedRed: 0.98, green: 0.72, blue: 0.82, alpha: 1.0),
+            NSColor(calibratedRed: 1.0, green: 0.93, blue: 0.96, alpha: 1.0)
+        ]
+        let autumnColors: [NSColor] = [
+            NSColor(calibratedRed: 0.88, green: 0.24, blue: 0.16, alpha: 1.0),
+            NSColor(calibratedRed: 0.95, green: 0.48, blue: 0.14, alpha: 1.0),
+            NSColor(calibratedRed: 0.96, green: 0.72, blue: 0.16, alpha: 1.0),
+            NSColor(calibratedRed: 0.74, green: 0.20, blue: 0.14, alpha: 1.0)
+        ]
+
+        ctx.saveGState()
+        for p in engine.seasonalParticles {
+            let color = (p.kind == .sakura ? sakuraColors : autumnColors)[p.colorIndex % 4]
+            let flipScale = max(0.28, abs(cos(p.flipPhase)))
+
+            ctx.saveGState()
+            ctx.translateBy(x: p.x, y: p.y)
+            ctx.rotate(by: p.angle)
+            ctx.scaleBy(x: 1.0, y: flipScale)
+            ctx.setFillColor(color.withAlphaComponent(p.alpha * globalOpacity).cgColor)
+
+            let s = p.size
+            let path = CGMutablePath()
+            if p.kind == .sakura {
+                // Soft notched sakura petal shape
+                path.move(to: CGPoint(x: 0, y: -s * 0.55))
+                path.addQuadCurve(to: CGPoint(x: s * 0.22, y: s * 0.55), control: CGPoint(x: s * 0.75, y: 0))
+                path.addLine(to: CGPoint(x: 0, y: s * 0.34))
+                path.addLine(to: CGPoint(x: -s * 0.22, y: s * 0.55))
+                path.addQuadCurve(to: CGPoint(x: 0, y: -s * 0.55), control: CGPoint(x: -s * 0.75, y: 0))
+                path.closeSubpath()
+            } else {
+                // Pointed autumn leaf silhouette
+                path.move(to: CGPoint(x: 0, y: -s * 0.7))
+                path.addQuadCurve(to: CGPoint(x: 0, y: s * 0.7), control: CGPoint(x: s * 0.7, y: 0))
+                path.addQuadCurve(to: CGPoint(x: 0, y: -s * 0.7), control: CGPoint(x: -s * 0.7, y: 0))
+                path.closeSubpath()
+            }
+            ctx.addPath(path)
+            ctx.fillPath()
+            ctx.restoreGState()
+        }
+        ctx.restoreGState()
+    }
+
+    private func drawFireflies(in ctx: CGContext, globalOpacity: CGFloat) {
+        let colorSpace = CGColorSpaceCreateDeviceRGB()
+        ctx.saveGState()
+
+        for f in engine.fireflies {
+            // Smooth pulsing glow (0.15 ... 1.0)
+            let pulse = 0.15 + 0.85 * pow((sin(f.glowPhase) + 1.0) * 0.5, 2.0)
+            let alpha = pulse * globalOpacity
+            let center = CGPoint(x: f.x, y: f.y)
+            let outerR = f.radius * (3.2 + pulse * 2.4)
+
+            let glowColors = [
+                NSColor(calibratedHue: f.hue, saturation: 0.75, brightness: 1.0, alpha: 0.72 * alpha).cgColor,
+                NSColor(calibratedHue: f.hue, saturation: 0.85, brightness: 0.95, alpha: 0.22 * alpha).cgColor,
+                NSColor(calibratedHue: f.hue, saturation: 0.9, brightness: 0.9, alpha: 0.0).cgColor
+            ] as CFArray
+            if let grad = CGGradient(colorsSpace: colorSpace, colors: glowColors, locations: [0.0, 0.45, 1.0]) {
+                ctx.drawRadialGradient(
+                    grad,
+                    startCenter: center,
+                    startRadius: 0,
+                    endCenter: center,
+                    endRadius: outerR,
+                    options: []
+                )
+            }
+
+            // Bright core
+            let cr = f.radius * 0.75
+            ctx.setFillColor(NSColor(calibratedRed: 0.98, green: 1.0, blue: 0.82, alpha: 0.95 * alpha).cgColor)
+            ctx.fillEllipse(in: CGRect(x: f.x - cr, y: f.y - cr, width: cr * 2, height: cr * 2))
+        }
+
+        ctx.restoreGState()
+    }
+
+    private func drawStarsAndMeteors(in ctx: CGContext, globalOpacity: CGFloat) {
+        ctx.saveGState()
+
+        // Twinkling stars
+        for s in engine.twinkleStars {
+            let twinkle = 0.25 + 0.75 * ((sin(s.phase) + 1.0) * 0.5)
+            let a = twinkle * 0.65 * globalOpacity
+            ctx.setFillColor(NSColor(calibratedRed: 0.92, green: 0.96, blue: 1.0, alpha: a).cgColor)
+            ctx.fillEllipse(in: CGRect(x: s.x - s.radius, y: s.y - s.radius, width: s.radius * 2, height: s.radius * 2))
+        }
+
+        // Shooting meteors
+        let colorSpace = CGColorSpaceCreateDeviceRGB()
+        ctx.setLineCap(.round)
+        for m in engine.meteors {
+            let progress = m.life / m.maxLife
+            let fade = sin(min(1.0, progress) * .pi)
+            let alpha = fade * globalOpacity
+            let speed = hypot(m.vx, m.vy)
+            guard speed > 1 else { continue }
+            let nx = m.vx / speed
+            let ny = m.vy / speed
+
+            let head = CGPoint(x: m.x, y: m.y)
+            let tail = CGPoint(x: m.x - nx * m.length, y: m.y - ny * m.length)
+
+            // Draw glowing tail gradient along path
+            ctx.saveGState()
+            let tailPath = CGMutablePath()
+            tailPath.move(to: head)
+            tailPath.addLine(to: tail)
+            let stroked = tailPath.copy(strokingWithWidth: 2.4, lineCap: .round, lineJoin: .round, miterLimit: 2)
+            ctx.addPath(stroked)
+            ctx.clip()
+
+            let colors = [
+                NSColor(calibratedWhite: 1.0, alpha: 0.95 * alpha).cgColor,
+                NSColor(calibratedRed: 0.72, green: 0.88, blue: 1.0, alpha: 0.45 * alpha).cgColor,
+                NSColor(calibratedRed: 0.65, green: 0.82, blue: 1.0, alpha: 0.0).cgColor
+            ] as CFArray
+            if let grad = CGGradient(colorsSpace: colorSpace, colors: colors, locations: [0.0, 0.35, 1.0]) {
+                ctx.drawLinearGradient(grad, start: head, end: tail, options: [])
+            }
+            ctx.restoreGState()
+
+            // Bright meteor head star
+            let hr: CGFloat = 2.6
+            ctx.setFillColor(NSColor(calibratedWhite: 1.0, alpha: 0.98 * alpha).cgColor)
+            ctx.fillEllipse(in: CGRect(x: head.x - hr, y: head.y - hr, width: hr * 2, height: hr * 2))
         }
 
         ctx.restoreGState()

@@ -44,6 +44,58 @@ struct LightningBolt {
     var maxLife: CGFloat
 }
 
+enum SeasonalKind {
+    case sakura
+    case autumn
+}
+
+struct SeasonalParticle {
+    var kind: SeasonalKind
+    var x: CGFloat
+    var y: CGFloat
+    var vx: CGFloat
+    var vy: CGFloat
+    var size: CGFloat
+    var angle: CGFloat
+    var spinSpeed: CGFloat
+    var flipPhase: CGFloat
+    var flipSpeed: CGFloat
+    var swayPhase: CGFloat
+    var colorIndex: Int
+    var alpha: CGFloat
+    var depth: CGFloat
+}
+
+struct Firefly {
+    var x: CGFloat
+    var y: CGFloat
+    var vx: CGFloat
+    var vy: CGFloat
+    var wanderAngle: CGFloat
+    var glowPhase: CGFloat
+    var glowSpeed: CGFloat
+    var radius: CGFloat
+    var hue: CGFloat
+}
+
+struct TwinkleStar {
+    var x: CGFloat
+    var y: CGFloat
+    var radius: CGFloat
+    var phase: CGFloat
+    var speed: CGFloat
+}
+
+struct Meteor {
+    var x: CGFloat
+    var y: CGFloat
+    var vx: CGFloat
+    var vy: CGFloat
+    var length: CGFloat
+    var life: CGFloat
+    var maxLife: CGFloat
+}
+
 struct UmbrellaState {
     var position: CGPoint = .zero
     var velocity: CGVector = .zero
@@ -88,6 +140,7 @@ struct WeatherSettingsSnapshot {
     var mouseInteractionEnabled: Bool
     var umbrellaEnabled: Bool
     var townEnabled: Bool
+    var townTimeMode: TownTimeMode
     var snowAccumulationEnabled: Bool
 }
 
@@ -97,6 +150,10 @@ final class WeatherEngine {
     private(set) var rainDrops: [RainDrop] = []
     private(set) var splashes: [SplashParticle] = []
     private(set) var snowFlakes: [SnowFlake] = []
+    private(set) var seasonalParticles: [SeasonalParticle] = []
+    private(set) var fireflies: [Firefly] = []
+    private(set) var twinkleStars: [TwinkleStar] = []
+    private(set) var meteors: [Meteor] = []
     private(set) var lightningBolts: [LightningBolt] = []
     private(set) var flashAlpha: CGFloat = 0
 
@@ -125,8 +182,10 @@ final class WeatherEngine {
     // Timing
     private var elapsed: CGFloat = 0
     private var nextLightningCooldown: CGFloat = 2.5
+    private var nextMeteorCooldown: CGFloat = 1.8
     private var snowSpawnAccumulator: CGFloat = 0
     private var rainSpawnAccumulator: CGFloat = 0
+    private var seasonalSpawnAccumulator: CGFloat = 0
 
     func resize(to newSize: CGSize) {
         guard newSize.width > 0, newSize.height > 0 else { return }
@@ -225,6 +284,29 @@ final class WeatherEngine {
         town.notifyLightning()
     }
 
+    func triggerMeteor() {
+        guard size.width > 100, size.height > 100 else { return }
+        let fromRight = Bool.random()
+        let startX = fromRight
+            ? CGFloat.random(in: size.width * 0.35 ... size.width * 0.96)
+            : CGFloat.random(in: size.width * 0.04 ... size.width * 0.65)
+        let startY = CGFloat.random(in: size.height * 0.62 ... size.height * 0.96)
+        let speed = CGFloat.random(in: 680...1050)
+        let angle: CGFloat = fromRight
+            ? CGFloat.random(in: (.pi * 1.12)...(.pi * 1.28))
+            : CGFloat.random(in: (-.pi * 0.28)...(-.pi * 0.12))
+
+        meteors.append(Meteor(
+            x: startX,
+            y: startY,
+            vx: cos(angle) * speed,
+            vy: sin(angle) * speed,
+            length: CGFloat.random(in: 110...200),
+            life: 0,
+            maxLife: CGFloat.random(in: 0.55...0.95)
+        ))
+    }
+
     func clearSnow() {
         for i in 0..<groundSnow.count {
             groundSnow[i] = 0
@@ -264,6 +346,9 @@ final class WeatherEngine {
         case .blizzard:
             targetRain = 0
             targetSnow = Int((220 + settings.intensity * 420) * areaScale)
+        case .sakura, .autumn, .fireflies, .meteor:
+            targetRain = 0
+            targetSnow = 0
         }
 
         // Smooth continuous spawning to prevent bursty waves
@@ -323,9 +408,14 @@ final class WeatherEngine {
         // 6. Update lightning
         updateLightning(dt: dt, settings: settings)
 
+        // 6.5. Update seasonal petals/leaves, fireflies, and meteors
+        updateSeasonalParticles(dt: dt, settings: settings, areaScale: areaScale)
+        updateFireflies(dt: dt, settings: settings, areaScale: areaScale)
+        updateMeteors(dt: dt, settings: settings, areaScale: areaScale)
+
         // 7. Update miniature town
         if settings.townEnabled {
-            town.step(dt: dt, settings: settings)
+            town.step(dt: dt, settings: settings, umbrella: umbrella)
         }
     }
 
@@ -1002,6 +1092,266 @@ final class WeatherEngine {
                 umbrellaDrips.remove(at: j)
             }
             j -= 1
+        }
+    }
+
+    // MARK: - Seasonal Petals & Autumn Leaves
+
+    private func makeSeasonalParticle(kind: SeasonalKind, settings: WeatherSettingsSnapshot, initialSpread: Bool) -> SeasonalParticle {
+        let depth = CGFloat.random(in: 0.35...1.0)
+        let baseFall: CGFloat = kind == .sakura
+            ? (32 + depth * 45) * (0.75 + settings.intensity * 0.4)
+            : (42 + depth * 56) * (0.75 + settings.intensity * 0.4)
+        let windVx = settings.wind * 185 * (0.6 + depth * 0.5)
+
+        let x: CGFloat
+        let y: CGFloat
+        if initialSpread {
+            x = CGFloat.random(in: 0...size.width)
+            y = CGFloat.random(in: 0...size.height)
+        } else {
+            let horizRatio = abs(windVx) / max(1, baseFall)
+            let sideChance = min(0.6, (horizRatio * size.height) / (horizRatio * size.height + size.width))
+            if CGFloat.random(in: 0...1) < sideChance {
+                x = windVx >= 0 ? -CGFloat.random(in: 6...24) : size.width + CGFloat.random(in: 6...24)
+                y = CGFloat.random(in: 0...size.height)
+            } else {
+                x = CGFloat.random(in: 0...size.width)
+                y = size.height + CGFloat.random(in: 8...60)
+            }
+        }
+
+        return SeasonalParticle(
+            kind: kind,
+            x: x,
+            y: y,
+            vx: windVx,
+            vy: -baseFall,
+            size: kind == .sakura ? (4.5 + depth * 4.5) : (6.0 + depth * 6.5),
+            angle: CGFloat.random(in: 0...(2 * .pi)),
+            spinSpeed: CGFloat.random(in: -2.4...2.4),
+            flipPhase: CGFloat.random(in: 0...(2 * .pi)),
+            flipSpeed: CGFloat.random(in: 2.2...4.8),
+            swayPhase: CGFloat.random(in: 0...(2 * .pi)),
+            colorIndex: Int.random(in: 0...3),
+            alpha: 0.5 + depth * 0.45,
+            depth: depth
+        )
+    }
+
+    private func updateSeasonalParticles(dt: CGFloat, settings: WeatherSettingsSnapshot, areaScale: CGFloat) {
+        let activeKind: SeasonalKind? = {
+            switch settings.weather {
+            case .sakura: return .sakura
+            case .autumn: return .autumn
+            default: return nil
+            }
+        }()
+
+        let targetCount: Int
+        if let kind = activeKind {
+            targetCount = Int(((kind == .sakura ? 70 : 55) + settings.intensity * 150) * areaScale)
+        } else {
+            targetCount = 0
+        }
+
+        if let kind = activeKind, seasonalParticles.count < targetCount {
+            if seasonalParticles.isEmpty {
+                let seed = Int(CGFloat(targetCount) * 0.45)
+                for _ in 0..<seed {
+                    seasonalParticles.append(makeSeasonalParticle(kind: kind, settings: settings, initialSpread: true))
+                }
+            }
+            let rate = max(10, CGFloat(targetCount) / 7.5)
+            seasonalSpawnAccumulator += rate * dt
+            let spawnCount = min(targetCount - seasonalParticles.count, Int(seasonalSpawnAccumulator))
+            if spawnCount > 0 {
+                seasonalSpawnAccumulator -= CGFloat(spawnCount)
+                for _ in 0..<spawnCount {
+                    seasonalParticles.append(makeSeasonalParticle(kind: kind, settings: settings, initialSpread: false))
+                }
+            }
+        } else {
+            seasonalSpawnAccumulator = 0
+        }
+
+        let mouseRadius: CGFloat = 78
+        var i = seasonalParticles.count - 1
+        while i >= 0 {
+            var p = seasonalParticles[i]
+            let sway = sin(elapsed * 2.1 + p.swayPhase) * (p.kind == .sakura ? 48 : 38)
+            let targetVx = settings.wind * 195 * (0.55 + p.depth * 0.5) + sway
+            p.vx += (targetVx - p.vx) * min(1, dt * 3.0)
+
+            // Umbrella or mouse breeze lifts petals/leaves upward gently
+            if settings.umbrellaEnabled && umbrella.isActive {
+                let dx = p.x - umbrella.position.x
+                let dy = p.y - umbrella.position.y
+                let dist = hypot(dx, dy)
+                let r = umbrella.radius + p.size + 4
+                if dy >= -4 && dist < r && dist > 1 {
+                    let pushX = dx / dist
+                    p.vx += (pushX * 140 + umbrella.velocity.dx * 0.35) * dt * 8
+                    p.vy = max(p.vy, 18)
+                }
+            } else if settings.mouseInteractionEnabled, let mouse = currentMousePos {
+                let dx = p.x - mouse.x
+                let dy = p.y - mouse.y
+                let distSq = dx * dx + dy * dy
+                if distSq < mouseRadius * mouseRadius && distSq > 1 {
+                    let dist = sqrt(distSq)
+                    let factor = 1 - dist / mouseRadius
+                    p.vx += ((dx / dist) * 160 + mouseVelocity.dx * 0.3) * factor * dt * 7
+                    p.vy += ((dy / dist) * 120 + mouseVelocity.dy * 0.25 + 60) * factor * dt * 5
+                }
+            }
+
+            let targetVy = -((p.kind == .sakura ? 34 : 44) + p.depth * 44)
+            p.vy += (targetVy - p.vy) * min(1, dt * 2.2)
+
+            p.x += p.vx * dt
+            p.y += p.vy * dt
+            p.angle += p.spinSpeed * dt
+            p.flipPhase += p.flipSpeed * dt
+
+            // Wrap horizontally
+            let wrapMargin: CGFloat = 30
+            if p.x > size.width + wrapMargin {
+                p.x -= (size.width + wrapMargin * 2)
+            } else if p.x < -wrapMargin {
+                p.x += (size.width + wrapMargin * 2)
+            }
+
+            if p.y < -20 || (activeKind != nil && p.kind != activeKind) {
+                if let kind = activeKind, seasonalParticles.count <= targetCount {
+                    seasonalParticles[i] = makeSeasonalParticle(kind: kind, settings: settings, initialSpread: false)
+                } else {
+                    seasonalParticles.remove(at: i)
+                }
+            } else {
+                seasonalParticles[i] = p
+            }
+            i -= 1
+        }
+    }
+
+    // MARK: - Fireflies
+
+    private func updateFireflies(dt: CGFloat, settings: WeatherSettingsSnapshot, areaScale: CGFloat) {
+        let targetCount = settings.weather == .fireflies
+            ? Int((22 + settings.intensity * 55) * areaScale)
+            : 0
+
+        if fireflies.count < targetCount {
+            let addCount = min(targetCount - fireflies.count, 3)
+            for _ in 0..<addCount {
+                fireflies.append(Firefly(
+                    x: CGFloat.random(in: 20...(max(40, size.width - 20))),
+                    y: CGFloat.random(in: 18...(max(60, size.height * 0.65))),
+                    vx: 0,
+                    vy: 0,
+                    wanderAngle: CGFloat.random(in: 0...(2 * .pi)),
+                    glowPhase: CGFloat.random(in: 0...(2 * .pi)),
+                    glowSpeed: CGFloat.random(in: 1.4...3.2),
+                    radius: CGFloat.random(in: 2.0...3.6),
+                    hue: CGFloat.random(in: 0.16...0.24)
+                ))
+            }
+        }
+
+        var i = fireflies.count - 1
+        while i >= 0 {
+            if targetCount == 0 {
+                fireflies[i].radius -= dt * 3.0
+                if fireflies[i].radius <= 0.1 {
+                    fireflies.remove(at: i)
+                }
+                i -= 1
+                continue
+            }
+
+            var f = fireflies[i]
+            f.wanderAngle += CGFloat.random(in: -2.6...2.6) * dt
+            let speed: CGFloat = 22
+            let targetVx = cos(f.wanderAngle) * speed + settings.wind * 35
+            let targetVy = sin(f.wanderAngle) * speed
+            f.vx += (targetVx - f.vx) * min(1, dt * 2.5)
+            f.vy += (targetVy - f.vy) * min(1, dt * 2.5)
+
+            // Gentle drift away from cursor
+            if settings.mouseInteractionEnabled, let mouse = currentMousePos {
+                let dx = f.x - mouse.x
+                let dy = f.y - mouse.y
+                let dist = hypot(dx, dy)
+                if dist < 90 && dist > 1 {
+                    let push = (1 - dist / 90) * 90
+                    f.vx += (dx / dist) * push * dt * 4
+                    f.vy += (dy / dist) * push * dt * 4
+                }
+            }
+
+            f.x += f.vx * dt
+            f.y += f.vy * dt
+            f.glowPhase += f.glowSpeed * dt
+
+            // Keep mostly in lower two-thirds of screen near the town
+            if f.y < 14 { f.vy = abs(f.vy); f.y = 14 }
+            if f.y > size.height * 0.78 { f.vy = -abs(f.vy) }
+            if f.x < -20 { f.x = size.width + 20 }
+            if f.x > size.width + 20 { f.x = -20 }
+
+            if fireflies.count > targetCount {
+                fireflies.remove(at: i)
+            } else {
+                fireflies[i] = f
+            }
+            i -= 1
+        }
+    }
+
+    // MARK: - Meteors & Twinkle Stars
+
+    private func updateMeteors(dt: CGFloat, settings: WeatherSettingsSnapshot, areaScale: CGFloat) {
+        let targetStars = settings.weather == .meteor
+            ? Int((35 + settings.intensity * 75) * areaScale)
+            : 0
+
+        if twinkleStars.count < targetStars {
+            let addCount = min(targetStars - twinkleStars.count, 5)
+            for _ in 0..<addCount {
+                twinkleStars.append(TwinkleStar(
+                    x: CGFloat.random(in: 10...(max(30, size.width - 10))),
+                    y: CGFloat.random(in: (size.height * 0.35)...(max(size.height * 0.36, size.height - 12))),
+                    radius: CGFloat.random(in: 0.8...2.0),
+                    phase: CGFloat.random(in: 0...(2 * .pi)),
+                    speed: CGFloat.random(in: 1.0...2.8)
+                ))
+            }
+        } else if twinkleStars.count > targetStars {
+            twinkleStars.removeLast(min(4, twinkleStars.count - targetStars))
+        }
+
+        for i in 0..<twinkleStars.count {
+            twinkleStars[i].phase += twinkleStars[i].speed * dt
+        }
+
+        if settings.weather == .meteor {
+            nextMeteorCooldown -= dt * (0.55 + settings.intensity * 0.95)
+            if nextMeteorCooldown <= 0 {
+                triggerMeteor()
+                nextMeteorCooldown = CGFloat.random(in: 2.0...6.0)
+            }
+        }
+
+        var i = meteors.count - 1
+        while i >= 0 {
+            meteors[i].life += dt
+            meteors[i].x += meteors[i].vx * dt
+            meteors[i].y += meteors[i].vy * dt
+            if meteors[i].life >= meteors[i].maxLife {
+                meteors.remove(at: i)
+            }
+            i -= 1
         }
     }
 }

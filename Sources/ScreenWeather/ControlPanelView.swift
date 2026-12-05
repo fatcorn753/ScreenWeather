@@ -2,10 +2,13 @@ import SwiftUI
 
 struct ControlPanelView: View {
     @ObservedObject var state: WeatherState
+    let onRefreshLiveWeather: () -> Void
     let onQuit: () -> Void
 
+    private let columns = Array(repeating: GridItem(.flexible(), spacing: 6), count: 3)
+
     var body: some View {
-        VStack(alignment: .leading, spacing: 14) {
+        VStack(alignment: .leading, spacing: 12) {
             // Header
             HStack {
                 Label("ScreenWeather", systemImage: state.weather.symbolName)
@@ -19,20 +22,23 @@ struct ControlPanelView: View {
                     .background(.quaternary, in: Capsule())
             }
 
-            // Weather selector grid
-            HStack(spacing: 6) {
+            // 3x3 Weather selector grid
+            LazyVGrid(columns: columns, spacing: 6) {
                 ForEach(WeatherType.allCases) { type in
                     Button {
                         state.applyPreset(type)
                     } label: {
-                        VStack(spacing: 4) {
+                        HStack(spacing: 5) {
                             Image(systemName: type.symbolName)
-                                .font(.system(size: 16, weight: .medium))
+                                .font(.system(size: 12, weight: .medium))
+                                .frame(width: 15)
                             Text(type.rawValue)
-                                .font(.system(size: 10, weight: .medium))
+                                .font(.system(size: 11, weight: .medium))
+                                .lineLimit(1)
                         }
                         .frame(maxWidth: .infinity)
-                        .padding(.vertical, 8)
+                        .padding(.vertical, 7)
+                        .padding(.horizontal, 4)
                         .background(
                             RoundedRectangle(cornerRadius: 8)
                                 .fill(state.weather == type ? Color.accentColor.opacity(0.22) : Color.primary.opacity(0.05))
@@ -46,10 +52,36 @@ struct ControlPanelView: View {
                 }
             }
 
+            // Live weather sync row
+            VStack(alignment: .leading, spacing: 4) {
+                HStack {
+                    Toggle("現在地の実際の天気と連動", isOn: $state.liveWeatherSyncEnabled)
+                        .toggleStyle(.switch)
+                        .controlSize(.small)
+                    if state.liveWeatherSyncEnabled {
+                        Spacer()
+                        Button {
+                            onRefreshLiveWeather()
+                        } label: {
+                            Image(systemName: "arrow.clockwise")
+                                .font(.caption)
+                        }
+                        .buttonStyle(.plain)
+                        .help("今すぐ更新")
+                    }
+                }
+                if state.liveWeatherSyncEnabled && !state.liveWeatherStatus.isEmpty {
+                    Text(state.liveWeatherStatus)
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                        .padding(.leading, 2)
+                }
+            }
+
             Divider()
 
             // Sliders
-            VStack(spacing: 10) {
+            VStack(spacing: 8) {
                 sliderRow(
                     title: "強さ",
                     icon: "gauge.with.dots.needle.67percent",
@@ -79,21 +111,31 @@ struct ControlPanelView: View {
 
             Divider()
 
-            // Interaction toggles
-            VStack(alignment: .leading, spacing: 8) {
-                Text("インタラクション")
+            // Interaction & Town toggles
+            VStack(alignment: .leading, spacing: 7) {
+                Text("インタラクション・街")
                     .font(.caption)
                     .foregroundStyle(.secondary)
-
-                Toggle("ウィンドウ上端に当たる・積もる", isOn: $state.windowInteractionEnabled)
-                    .toggleStyle(.switch)
-                    .controlSize(.small)
 
                 Toggle("画面下部の街と人々", isOn: $state.townEnabled)
                     .toggleStyle(.switch)
                     .controlSize(.small)
 
+                if state.townEnabled {
+                    Picker("時間帯", selection: $state.townTimeMode) {
+                        ForEach(TownTimeMode.allCases) { mode in
+                            Text(mode.rawValue).tag(mode)
+                        }
+                    }
+                    .pickerStyle(.segmented)
+                    .controlSize(.small)
+                }
+
                 Toggle("マウスに傘をさす", isOn: $state.umbrellaEnabled)
+                    .toggleStyle(.switch)
+                    .controlSize(.small)
+
+                Toggle("ウィンドウ上端に当たる・積もる", isOn: $state.windowInteractionEnabled)
                     .toggleStyle(.switch)
                     .controlSize(.small)
 
@@ -119,6 +161,17 @@ struct ControlPanelView: View {
                     .controlSize(.small)
                 }
 
+                if state.weather == .meteor {
+                    Button {
+                        state.meteorTrigger.send()
+                    } label: {
+                        Label("流れ星を流す", systemImage: "sparkles")
+                            .frame(maxWidth: .infinity)
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+                }
+
                 if state.weather.isSnowy || state.snowAccumulationEnabled {
                     Button {
                         state.clearSnowTrigger.send()
@@ -133,9 +186,16 @@ struct ControlPanelView: View {
 
             Divider()
 
-            // Footer
+            // System settings & Footer
+            Toggle("ログイン時に自動起動", isOn: Binding(
+                get: { state.launchAtLogin },
+                set: { state.setLaunchAtLogin($0) }
+            ))
+            .toggleStyle(.switch)
+            .controlSize(.small)
+
             HStack {
-                Text("クリックは下のアプリに透過されます")
+                Text("⌘⇧W でオン/オフ切替")
                     .font(.caption2)
                     .foregroundStyle(.tertiary)
                 Spacer()
@@ -148,7 +208,7 @@ struct ControlPanelView: View {
             }
         }
         .padding(14)
-        .frame(width: 300)
+        .frame(width: 320)
     }
 
     private var windLabel: String {
@@ -168,7 +228,7 @@ struct ControlPanelView: View {
         value: Binding<Double>,
         range: ClosedRange<Double>
     ) -> some View {
-        VStack(spacing: 4) {
+        VStack(spacing: 3) {
             HStack {
                 Label(title, systemImage: icon)
                     .font(.caption)
