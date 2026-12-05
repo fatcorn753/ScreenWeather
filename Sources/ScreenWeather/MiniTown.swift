@@ -193,13 +193,20 @@ final class MiniTownEngine {
             // Check if the user is holding the mouse umbrella right over this person!
             let underMouseUmbrella = settings.umbrellaEnabled
                 && umbrella.isActive
-                && abs(p.x - umbrella.position.x) < (umbrella.radius * 0.72)
-                && umbrella.position.y > 16
-                && umbrella.position.y < 120
+                && abs(p.x - umbrella.position.x) < (umbrella.radius * 0.95)
+                && umbrella.position.y > 10
+                && umbrella.position.y < 200
 
             if underMouseUmbrella {
-                p.shelteredAmount = min(1.0, p.shelteredAmount + dt * 3.5)
-                p.heartPhase += dt * 3.2
+                p.shelteredAmount = min(1.0, p.shelteredAmount + dt * 4.5)
+                p.heartPhase += dt * 3.8
+                // Gently walk closer to the center under the user's umbrella
+                let diffX = umbrella.position.x - p.x
+                if abs(diffX) > 10 {
+                    p.direction = diffX >= 0 ? 1 : -1
+                    p.x += p.direction * 22 * dt
+                    p.walkPhase += dt * 7.0
+                }
             } else {
                 p.shelteredAmount = max(0.0, p.shelteredAmount - dt * 2.5)
             }
@@ -892,10 +899,10 @@ final class MiniTownEngine {
         }
 
         // Cute floating heart when sharing the user's mouse umbrella!
-        if p.shelteredAmount > 0.15 {
-            let floatY = headY + 9.0 + sin(p.heartPhase) * 2.5
-            let heartAlpha = p.shelteredAmount * alpha * 0.95
-            drawMiniHeart(at: CGPoint(x: baseX, y: floatY), size: 4.2, in: ctx, alpha: heartAlpha)
+        if p.shelteredAmount > 0.12 {
+            let floatY = headY + 15.0 + sin(p.heartPhase) * 3.0
+            let heartAlpha = p.shelteredAmount * min(1.0, alpha + 0.15)
+            drawMiniHeart(at: CGPoint(x: baseX, y: floatY), size: 7.5, in: ctx, alpha: heartAlpha)
         }
 
         ctx.restoreGState()
@@ -904,7 +911,6 @@ final class MiniTownEngine {
     private func drawMiniHeart(at center: CGPoint, size s: CGFloat, in ctx: CGContext, alpha: CGFloat) {
         ctx.saveGState()
         ctx.translateBy(x: center.x, y: center.y)
-        ctx.setFillColor(NSColor(calibratedRed: 1.0, green: 0.42, blue: 0.56, alpha: alpha).cgColor)
         let path = CGMutablePath()
         path.move(to: CGPoint(x: 0, y: -s * 0.65))
         path.addCurve(to: CGPoint(x: -s, y: s * 0.25), control1: CGPoint(x: -s * 0.65, y: -s * 0.2), control2: CGPoint(x: -s, y: -s * 0.1))
@@ -912,8 +918,15 @@ final class MiniTownEngine {
         path.addArc(center: CGPoint(x: s * 0.5, y: s * 0.25), radius: s * 0.5, startAngle: .pi, endAngle: 0, clockwise: true)
         path.addCurve(to: CGPoint(x: 0, y: -s * 0.65), control1: CGPoint(x: s, y: -s * 0.1), control2: CGPoint(x: s * 0.65, y: -s * 0.2))
         path.closeSubpath()
+
         ctx.addPath(path)
+        ctx.setFillColor(NSColor(calibratedRed: 1.0, green: 0.36, blue: 0.54, alpha: alpha).cgColor)
         ctx.fillPath()
+
+        ctx.addPath(path)
+        ctx.setStrokeColor(NSColor(calibratedWhite: 1.0, alpha: alpha * 0.85).cgColor)
+        ctx.setLineWidth(1.1)
+        ctx.strokePath()
         ctx.restoreGState()
     }
 }
