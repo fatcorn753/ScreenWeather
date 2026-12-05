@@ -1,0 +1,569 @@
+import AppKit
+import CoreGraphics
+
+final class WeatherOverlayWindow: NSWindow {
+    let canvasView: WeatherCanvasView
+    let targetScreen: NSScreen
+
+    init(screen: NSScreen, state: WeatherState) {
+        self.targetScreen = screen
+        self.canvasView = WeatherCanvasView(frame: CGRect(origin: .zero, size: screen.frame.size), screen: screen, state: state)
+
+        super.init(
+            contentRect: screen.frame,
+            styleMask: [.borderless],
+            backing: .buffered,
+            defer: false
+        )
+
+        self.isOpaque = false
+        self.backgroundColor = .clear
+        self.hasShadow = false
+        self.ignoresMouseEvents = true
+        self.isReleasedWhenClosed = false
+
+        // Float above normal app windows without blocking menus or system alerts
+        self.level = NSWindow.Level(rawValue: Int(CGWindowLevelForKey(.floatingWindow)) + 1)
+        self.collectionBehavior = [
+            .canJoinAllSpaces,
+            .fullScreenAuxiliary,
+            .stationary,
+            .ignoresCycle
+        ]
+
+        self.contentView = canvasView
+        self.setFrame(screen.frame, display: true)
+    }
+
+    override var canBecomeKey: Bool { false }
+    override var canBecomeMain: Bool { false }
+}
+
+final class WeatherCanvasView: NSView {
+    private let screen: NSScreen
+    private let state: WeatherState
+    private let engine = WeatherEngine()
+    private let windowTracker = WindowTracker()
+
+    private var renderTimer: Timer?
+    private var lastFrameTime: CFTimeInterval = CACurrentMediaTime()
+    private var lastWindowScanTime: CFTimeInterval = 0
+    private var snowSprite: CGImage?
+
+    init(frame frameRect: NSRect, screen: NSScreen, state: WeatherState) {
+        self.screen = screen
+        self.state = state
+        super.init(frame: frameRect)
+
+        wantsLayer = true
+        layer?.isOpaque = false
+        layer?.backgroundColor = NSColor.clear.cgColor
+        engine.resize(to: frameRect.size)
+        snowSprite = Self.makeSnowSprite()
+        startLoop()
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) has not been implemented")
+    }
+
+    deinit {
+        renderTimer?.invalidate()
+    }
+
+    override var isOpaque: Bool { false }
+
+    override func setFrameSize(_ newSize: NSSize) {
+        super.setFrameSize(newSize)
+        engine.resize(to: newSize)
+    }
+
+    func triggerLightning() {
+        engine.triggerLightning()
+    }
+
+    func clearSnow() {
+        engine.clearSnow()
+    }
+
+    func stopLoop() {
+        renderTimer?.invalidate()
+        renderTimer = nil
+    }
+
+    private func startLoop() {
+        lastFrameTime = CACurrentMediaTime()
+        let timer = Timer(timeInterval: 1.0 / 60.0, repeats: true) { [weak self] _ in
+            MainActor.assumeIsolated {
+                self?.tick()
+            }
+        }
+        RunLoop.main.add(timer, forMode: .common)
+        renderTimer = timer
+    }
+
+    @MainActor
+    private func tick() {
+        let now = CACurrentMediaTime()
+        let dt = CGFloat(now - lastFrameTime)
+        lastFrameTime = now
+
+        let snapshot = WeatherSettingsSnapshot(
+            weather: state.weather,
+            intensity: CGFloat(state.intensity),
+            wind: CGFloat(state.wind),
+            opacity: CGFloat(state.opacity),
+            windowInteractionEnabled: state.windowInteractionEnabled,
+            mouseInteractionEnabled: state.mouseInteractionEnabled,
+            umbrellaEnabled: state.umbrellaEnabled,
+            townEnabled: state.townEnabled,
+            snowAccumulationEnabled: state.snowAccumulationEnabled
+        )
+
+        // Periodically scan other windows' visible top edges (~5Hz)
+        if snapshot.windowInteractionEnabled && (now - lastWindowScanTime) >= 0.2 {
+            lastWindowScanTime = now
+            let surfaces = windowTracker.visibleTopSurfaces(for: screen)
+            engine.updateSurfaces(surfaces)
+        } else if !snapshot.windowInteractionEnabled && !engine.currentSurfaces.isEmpty {
+            engine.updateSurfaces([])
+        }
+
+        // Update mouse position in local coordinates
+        if snapshot.mouseInteractionEnabled || snapshot.umbrellaEnabled {
+            let globalMouse = NSEvent.mouseLocation
+            if screen.frame.contains(globalMouse) {
+                let local = CGPoint(
+                    x: globalMouse.x - screen.frame.origin.x,
+                    y: globalMouse.y - screen.frame.origin.y
+                )
+                engine.updateMouse(localPoint: local, dt: dt)
+            } else {
+                engine.updateMouse(localPoint: nil, dt: dt)
+            }
+        } else {
+            engine.updateMouse(localPoint: nil, dt: dt)
+        }
+
+        engine.step(dt: dt, settings: snapshot)
+        needsDisplay = true
+    }
+
+    override func draw(_ dirtyRect: NSRect) {
+        guard let ctx = NSGraphicsContext.current?.cgContext else { return }
+        ctx.clear(bounds)
+
+        let globalOpacity = CGFloat(state.opacity)
+        guard globalOpacity > 0.01 else { return }
+
+        // 1. Lightning screen flash
+        if engine.flashAlpha > 0.005 {
+            ctx.setFillColor(NSColor(calibratedRed: 0.88, green: 0.94, blue: 1.0, alpha: engine.flashAlpha * globalOpacity).cgColor)
+            ctx.fill(bounds)
+        }
+
+        // 2. Blizzard subtle atmospheric haze
+        if state.weather == .blizzard {
+            let hazeAlpha = CGFloat(state.intensity) * 0.08 * globalOpacity
+            ctx.setFillColor(NSColor(calibratedWhite: 0.95, alpha: hazeAlpha).cgColor)
+            ctx.fill(bounds)
+        }
+
+        // 3. Lightning bolts
+        if !engine.lightningBolts.isEmpty {
+            drawLightning(in: ctx, globalOpacity: globalOpacity)
+        }
+
+        // 3.5. Bottom miniature town & pedestrians
+        if state.townEnabled {
+            engine.town.draw(
+                in: ctx,
+                globalOpacity: globalOpacity,
+                weather: state.weather,
+                groundSnowHeight: { [weak engine] x in engine?.groundSnowHeight(at: x) ?? 0 }
+            )
+        }
+
+        // 4. Rain drops
+        if !engine.rainDrops.isEmpty {
+            drawRain(in: ctx, globalOpacity: globalOpacity)
+        }
+
+        // 5. Rain splashes
+        if !engine.splashes.isEmpty {
+            drawSplashes(in: ctx, globalOpacity: globalOpacity)
+        }
+
+        // 6. Snow flakes
+        if !engine.snowFlakes.isEmpty {
+            drawSnowFlakes(in: ctx, globalOpacity: globalOpacity)
+        }
+
+        // 7. Window top-edge snow accumulation
+        drawWindowSnow(in: ctx, globalOpacity: globalOpacity)
+
+        // 8. Ground snow accumulation
+        drawGroundSnow(in: ctx, globalOpacity: globalOpacity)
+
+        // 9. Mouse umbrella & water droplets sliding/dripping from it
+        if engine.umbrella.isActive {
+            drawUmbrella(in: ctx, globalOpacity: globalOpacity)
+        }
+        if !engine.umbrellaSurfaceDrops.isEmpty || !engine.umbrellaDrips.isEmpty {
+            drawUmbrellaWater(in: ctx, globalOpacity: globalOpacity)
+        }
+    }
+
+    // MARK: - Drawing Helpers
+
+    private func drawRain(in ctx: CGContext, globalOpacity: CGFloat) {
+        ctx.saveGState()
+        ctx.setLineCap(.round)
+
+        for drop in engine.rainDrops {
+            let speed = hypot(drop.vx, drop.vy)
+            guard speed > 1 else { continue }
+            let nx = drop.vx / speed
+            let ny = drop.vy / speed
+
+            let x1 = drop.x
+            let y1 = drop.y
+            let x2 = drop.x - nx * drop.length
+            let y2 = drop.y - ny * drop.length
+
+            let alpha = drop.alpha * globalOpacity
+            ctx.setStrokeColor(NSColor(calibratedRed: 0.78, green: 0.89, blue: 1.0, alpha: alpha).cgColor)
+            ctx.setLineWidth(drop.thickness)
+            ctx.beginPath()
+            ctx.move(to: CGPoint(x: x1, y: y1))
+            ctx.addLine(to: CGPoint(x: x2, y: y2))
+            ctx.strokePath()
+        }
+
+        ctx.restoreGState()
+    }
+
+    private func drawSplashes(in ctx: CGContext, globalOpacity: CGFloat) {
+        ctx.saveGState()
+        for p in engine.splashes {
+            let t = 1.0 - (p.life / p.maxLife)
+            let alpha = t * 0.65 * globalOpacity
+            ctx.setFillColor(NSColor(calibratedRed: 0.84, green: 0.93, blue: 1.0, alpha: alpha).cgColor)
+            let r = p.radius * (0.5 + 0.5 * t)
+            ctx.fillEllipse(in: CGRect(x: p.x - r, y: p.y - r, width: r * 2, height: r * 2))
+        }
+        ctx.restoreGState()
+    }
+
+    private func drawSnowFlakes(in ctx: CGContext, globalOpacity: CGFloat) {
+        ctx.saveGState()
+        if let sprite = snowSprite {
+            for flake in engine.snowFlakes {
+                let r = flake.radius * 1.45
+                ctx.setAlpha(flake.alpha * globalOpacity)
+                ctx.draw(sprite, in: CGRect(x: flake.x - r, y: flake.y - r, width: r * 2, height: r * 2))
+            }
+        } else {
+            for flake in engine.snowFlakes {
+                ctx.setFillColor(NSColor(calibratedWhite: 1.0, alpha: flake.alpha * globalOpacity).cgColor)
+                let r = flake.radius
+                ctx.fillEllipse(in: CGRect(x: flake.x - r, y: flake.y - r, width: r * 2, height: r * 2))
+            }
+        }
+        ctx.restoreGState()
+    }
+
+    private func drawGroundSnow(in ctx: CGContext, globalOpacity: CGFloat) {
+        let heights = engine.groundSnow
+        guard heights.count > 1 else { return }
+
+        var maxH: CGFloat = 0
+        for h in heights { if h > maxH { maxH = h } }
+        guard maxH > 0.4 else { return }
+
+        ctx.saveGState()
+        let path = CGMutablePath()
+        path.move(to: CGPoint(x: 0, y: 0))
+        path.addLine(to: CGPoint(x: 0, y: heights[0]))
+
+        let bw = engine.groundBucketWidth
+        for i in 1..<heights.count {
+            let prevX = CGFloat(i - 1) * bw
+            let currX = CGFloat(i) * bw
+            let midX = (prevX + currX) * 0.5
+            let midY = (heights[i - 1] + heights[i]) * 0.5
+            path.addQuadCurve(to: CGPoint(x: midX, y: midY), control: CGPoint(x: prevX, y: heights[i - 1]))
+        }
+        let lastX = CGFloat(heights.count - 1) * bw
+        path.addLine(to: CGPoint(x: lastX, y: heights[heights.count - 1]))
+        path.addLine(to: CGPoint(x: lastX, y: 0))
+        path.closeSubpath()
+
+        ctx.addPath(path)
+        ctx.setFillColor(NSColor(calibratedRed: 0.94, green: 0.97, blue: 1.0, alpha: 0.88 * globalOpacity).cgColor)
+        ctx.fillPath()
+        ctx.restoreGState()
+    }
+
+    private func drawWindowSnow(in ctx: CGContext, globalOpacity: CGFloat) {
+        guard !engine.currentSurfaces.isEmpty else { return }
+
+        ctx.saveGState()
+        let fillColor = NSColor(calibratedRed: 0.95, green: 0.98, blue: 1.0, alpha: 0.9 * globalOpacity).cgColor
+        ctx.setFillColor(fillColor)
+
+        for surface in engine.currentSurfaces {
+            guard let bank = engine.windowSnowBanks[surface.windowID] else { continue }
+            let bw = bank.bucketWidth
+            let baseX = surface.frame.minX
+            let baseY = surface.topY
+
+            for seg in surface.segments {
+                let startIdx = max(0, Int(floor((seg.lowerBound - baseX) / bw)))
+                let endIdx = min(bank.heights.count - 1, Int(ceil((seg.upperBound - baseX) / bw)))
+                guard endIdx > startIdx else { continue }
+
+                var segMax: CGFloat = 0
+                for idx in startIdx...endIdx {
+                    if bank.heights[idx] > segMax { segMax = bank.heights[idx] }
+                }
+                guard segMax > 0.35 else { continue }
+
+                let path = CGMutablePath()
+                let firstX = max(seg.lowerBound, baseX + CGFloat(startIdx) * bw)
+                path.move(to: CGPoint(x: firstX, y: baseY - 1))
+
+                for idx in startIdx...endIdx {
+                    let x = min(seg.upperBound, max(seg.lowerBound, baseX + CGFloat(idx) * bw))
+                    // Taper slightly at the very ends of a visible segment for a soft rounded pillow look
+                    let edgeTaper: CGFloat = (idx == startIdx || idx == endIdx) ? 0.25 : 1.0
+                    let y = baseY + bank.heights[idx] * edgeTaper
+                    path.addLine(to: CGPoint(x: x, y: y))
+                }
+
+                let lastX = min(seg.upperBound, baseX + CGFloat(endIdx) * bw)
+                path.addLine(to: CGPoint(x: lastX, y: baseY - 1))
+                path.closeSubpath()
+
+                ctx.addPath(path)
+                ctx.fillPath()
+            }
+        }
+
+        ctx.restoreGState()
+    }
+
+    private func drawLightning(in ctx: CGContext, globalOpacity: CGFloat) {
+        ctx.saveGState()
+        ctx.setLineCap(.round)
+        ctx.setLineJoin(.round)
+
+        for bolt in engine.lightningBolts {
+            let fade = max(0, 1.0 - (bolt.life / bolt.maxLife))
+            let alpha = fade * globalOpacity
+
+            // Outer blue glow
+            ctx.setStrokeColor(NSColor(calibratedRed: 0.55, green: 0.78, blue: 1.0, alpha: alpha * 0.45).cgColor)
+            ctx.setLineWidth(8.0)
+            strokePolyline(bolt.mainPath, in: ctx)
+
+            // Bright white core
+            ctx.setStrokeColor(NSColor(calibratedWhite: 1.0, alpha: alpha * 0.95).cgColor)
+            ctx.setLineWidth(2.4)
+            strokePolyline(bolt.mainPath, in: ctx)
+
+            // Branches
+            for branch in bolt.branches {
+                ctx.setStrokeColor(NSColor(calibratedRed: 0.65, green: 0.85, blue: 1.0, alpha: alpha * 0.35).cgColor)
+                ctx.setLineWidth(4.0)
+                strokePolyline(branch, in: ctx)
+
+                ctx.setStrokeColor(NSColor(calibratedWhite: 1.0, alpha: alpha * 0.8).cgColor)
+                ctx.setLineWidth(1.2)
+                strokePolyline(branch, in: ctx)
+            }
+        }
+
+        ctx.restoreGState()
+    }
+
+    private func drawUmbrella(in ctx: CGContext, globalOpacity: CGFloat) {
+        let u = engine.umbrella
+        let r = u.radius
+        let alpha = min(1.0, globalOpacity + 0.1)
+
+        ctx.saveGState()
+        ctx.translateBy(x: u.position.x, y: u.position.y)
+        ctx.rotate(by: u.tilt)
+
+        // 1. Shaft & J-handle (drawn first so canopy sits naturally over the upper shaft)
+        ctx.setLineCap(.round)
+        ctx.setLineJoin(.round)
+        ctx.setStrokeColor(NSColor(calibratedWhite: 0.86, alpha: 0.65 * alpha).cgColor)
+        ctx.setLineWidth(2.0)
+        ctx.beginPath()
+        ctx.move(to: CGPoint(x: 0, y: r + 7))   // Ferrule tip above canopy
+        ctx.addLine(to: CGPoint(x: 0, y: -32))  // Shaft down to cursor
+        ctx.strokePath()
+
+        // J-curve handle
+        ctx.setStrokeColor(NSColor(calibratedRed: 0.90, green: 0.94, blue: 0.98, alpha: 0.78 * alpha).cgColor)
+        ctx.setLineWidth(2.8)
+        ctx.beginPath()
+        ctx.move(to: CGPoint(x: 0, y: -26))
+        ctx.addLine(to: CGPoint(x: 0, y: -34))
+        ctx.addArc(center: CGPoint(x: -5.5, y: -34), radius: 5.5, startAngle: 0, endAngle: -.pi, clockwise: true)
+        ctx.strokePath()
+
+        // 2. Clear vinyl canopy dome with subtle scalloped bottom edge
+        let canopyPath = CGMutablePath()
+        canopyPath.addArc(center: .zero, radius: r, startAngle: 0, endAngle: .pi, clockwise: false)
+        // Three gentle inward scallops along the bottom rim
+        let segW = (r * 2) / 3.0
+        canopyPath.addQuadCurve(to: CGPoint(x: -r + segW, y: 0), control: CGPoint(x: -r + segW * 0.5, y: 5.5))
+        canopyPath.addQuadCurve(to: CGPoint(x: -r + segW * 2, y: 0), control: CGPoint(x: 0, y: 6.5))
+        canopyPath.addQuadCurve(to: CGPoint(x: r, y: 0), control: CGPoint(x: r - segW * 0.5, y: 5.5))
+        canopyPath.closeSubpath()
+
+        // Subtle translucent vinyl fill
+        ctx.saveGState()
+        ctx.addPath(canopyPath)
+        ctx.clip()
+
+        let colorSpace = CGColorSpaceCreateDeviceRGB()
+        let gradColors = [
+            NSColor(calibratedRed: 0.88, green: 0.95, blue: 1.0, alpha: 0.26 * alpha).cgColor,
+            NSColor(calibratedRed: 0.72, green: 0.86, blue: 0.98, alpha: 0.14 * alpha).cgColor,
+            NSColor(calibratedRed: 0.65, green: 0.80, blue: 0.95, alpha: 0.22 * alpha).cgColor
+        ] as CFArray
+        if let grad = CGGradient(colorsSpace: colorSpace, colors: gradColors, locations: [0.0, 0.55, 1.0]) {
+            ctx.drawLinearGradient(
+                grad,
+                start: CGPoint(x: -r * 0.3, y: r),
+                end: CGPoint(x: r * 0.3, y: 0),
+                options: []
+            )
+        }
+        ctx.restoreGState()
+
+        // 3. Internal umbrella ribs
+        ctx.setStrokeColor(NSColor(calibratedWhite: 0.95, alpha: 0.34 * alpha).cgColor)
+        ctx.setLineWidth(1.0)
+        let ribEnds: [CGFloat] = [-r + segW, -r + segW * 2]
+        for endX in ribEnds {
+            ctx.beginPath()
+            ctx.move(to: CGPoint(x: 0, y: r))
+            ctx.addQuadCurve(to: CGPoint(x: endX, y: 0), control: CGPoint(x: endX * 0.85, y: r * 0.62))
+            ctx.strokePath()
+        }
+
+        // 4. Glossy vinyl highlight arc on upper-left
+        ctx.setStrokeColor(NSColor(calibratedWhite: 1.0, alpha: 0.42 * alpha).cgColor)
+        ctx.setLineWidth(2.2)
+        ctx.beginPath()
+        ctx.addArc(center: .zero, radius: r - 4.5, startAngle: .pi * 0.56, endAngle: .pi * 0.84, clockwise: false)
+        ctx.strokePath()
+
+        // 5. Crisp canopy outline
+        ctx.addPath(canopyPath)
+        ctx.setStrokeColor(NSColor(calibratedRed: 0.85, green: 0.94, blue: 1.0, alpha: 0.68 * alpha).cgColor)
+        ctx.setLineWidth(1.3)
+        ctx.strokePath()
+
+        ctx.restoreGState()
+    }
+
+    private func drawUmbrellaWater(in ctx: CGContext, globalOpacity: CGFloat) {
+        ctx.saveGState()
+
+        // 1. Droplets sliding along the canopy surface
+        for drop in engine.umbrellaSurfaceDrops {
+            let p = engine.umbrellaWorldPoint(forLocalAngle: drop.angle, radiusOffset: 0.8)
+            let r = drop.radius
+            let a = drop.alpha * globalOpacity
+
+            // Water bead body
+            ctx.setFillColor(NSColor(calibratedRed: 0.80, green: 0.92, blue: 1.0, alpha: a * 0.85).cgColor)
+            ctx.fillEllipse(in: CGRect(x: p.x - r, y: p.y - r, width: r * 2, height: r * 2))
+
+            // Tiny specular highlight dot
+            let hr = max(0.5, r * 0.38)
+            ctx.setFillColor(NSColor(calibratedWhite: 1.0, alpha: a).cgColor)
+            ctx.fillEllipse(in: CGRect(x: p.x - r * 0.4, y: p.y + r * 0.15, width: hr * 2, height: hr * 2))
+        }
+
+        // 2. Drips falling off the umbrella rim (elongated teardrop streaks)
+        ctx.setLineCap(.round)
+        for drip in engine.umbrellaDrips {
+            let fade = max(0, 1.0 - (drip.life / drip.maxLife))
+            let a = drip.alpha * fade * globalOpacity
+            let speed = hypot(drip.vx, drip.vy)
+            let tailLen = min(14.0, max(2.5, speed * 0.018))
+
+            if speed > 1 {
+                let nx = drip.vx / speed
+                let ny = drip.vy / speed
+                ctx.setStrokeColor(NSColor(calibratedRed: 0.82, green: 0.93, blue: 1.0, alpha: a * 0.78).cgColor)
+                ctx.setLineWidth(drip.radius * 1.15)
+                ctx.beginPath()
+                ctx.move(to: CGPoint(x: drip.x, y: drip.y))
+                ctx.addLine(to: CGPoint(x: drip.x - nx * tailLen, y: drip.y - ny * tailLen))
+                ctx.strokePath()
+            }
+
+            // Rounded drip head
+            let r = drip.radius
+            ctx.setFillColor(NSColor(calibratedRed: 0.90, green: 0.97, blue: 1.0, alpha: a * 0.95).cgColor)
+            ctx.fillEllipse(in: CGRect(x: drip.x - r, y: drip.y - r, width: r * 2, height: r * 2))
+        }
+
+        ctx.restoreGState()
+    }
+
+    private func strokePolyline(_ points: [CGPoint], in ctx: CGContext) {
+        guard points.count >= 2 else { return }
+        ctx.beginPath()
+        ctx.move(to: points[0])
+        for p in points.dropFirst() {
+            ctx.addLine(to: p)
+        }
+        ctx.strokePath()
+    }
+
+    private static func makeSnowSprite() -> CGImage? {
+        let dim = 32
+        let colorSpace = CGColorSpaceCreateDeviceRGB()
+        guard let ctx = CGContext(
+            data: nil,
+            width: dim,
+            height: dim,
+            bitsPerComponent: 8,
+            bytesPerRow: dim * 4,
+            space: colorSpace,
+            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+        ) else { return nil }
+
+        let colors = [
+            NSColor(calibratedWhite: 1.0, alpha: 1.0).cgColor,
+            NSColor(calibratedRed: 0.94, green: 0.97, blue: 1.0, alpha: 0.82).cgColor,
+            NSColor(calibratedRed: 0.90, green: 0.95, blue: 1.0, alpha: 0.0).cgColor
+        ] as CFArray
+        let locations: [CGFloat] = [0.0, 0.45, 1.0]
+
+        guard let gradient = CGGradient(colorsSpace: colorSpace, colors: colors, locations: locations) else {
+            return nil
+        }
+
+        let center = CGPoint(x: CGFloat(dim) / 2, y: CGFloat(dim) / 2)
+        ctx.drawRadialGradient(
+            gradient,
+            startCenter: center,
+            startRadius: 0,
+            endCenter: center,
+            endRadius: CGFloat(dim) / 2,
+            options: []
+        )
+        return ctx.makeImage()
+    }
+}
