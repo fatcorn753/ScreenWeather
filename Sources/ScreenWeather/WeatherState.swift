@@ -51,6 +51,12 @@ enum TownTimeMode: String, CaseIterable, Identifiable {
     var id: String { rawValue }
 }
 
+enum FocusPhase: String {
+    case idle = "待機中"
+    case focus = "集中中"
+    case breakTime = "休憩中"
+}
+
 @MainActor
 final class WeatherState: ObservableObject {
     private enum Keys {
@@ -62,6 +68,7 @@ final class WeatherState: ObservableObject {
         static let windowInteraction = "sw.windowInteraction"
         static let mouseInteraction = "sw.mouseInteraction"
         static let umbrella = "sw.umbrella"
+        static let glassDrops = "sw.glassDrops"
         static let town = "sw.town"
         static let townTimeMode = "sw.townTimeMode"
         static let snowAccumulation = "sw.snowAccumulation"
@@ -108,6 +115,10 @@ final class WeatherState: ObservableObject {
         didSet { if !isInitializing { defaults.set(umbrellaEnabled, forKey: Keys.umbrella) } }
     }
 
+    @Published var glassDropsEnabled: Bool = true {
+        didSet { if !isInitializing { defaults.set(glassDropsEnabled, forKey: Keys.glassDrops) } }
+    }
+
     @Published var townEnabled: Bool = true {
         didSet { if !isInitializing { defaults.set(townEnabled, forKey: Keys.town) } }
     }
@@ -127,9 +138,15 @@ final class WeatherState: ObservableObject {
     @Published var liveWeatherStatus: String = ""
     @Published var launchAtLogin: Bool = false
 
+    // Pomodoro / Focus timer state
+    @Published var focusPhase: FocusPhase = .idle
+    @Published var focusRemainingSeconds: Int = 25 * 60
+    @Published var focusRunning: Bool = false
+
     // One-shot trigger events
     let lightningTrigger = PassthroughSubject<Void, Never>()
     let meteorTrigger = PassthroughSubject<Void, Never>()
+    let rainbowTrigger = PassthroughSubject<Void, Never>()
     let clearSnowTrigger = PassthroughSubject<Void, Never>()
 
     init() {
@@ -165,6 +182,9 @@ final class WeatherState: ObservableObject {
         if defaults.object(forKey: Keys.umbrella) != nil {
             umbrellaEnabled = defaults.bool(forKey: Keys.umbrella)
         }
+        if defaults.object(forKey: Keys.glassDrops) != nil {
+            glassDropsEnabled = defaults.bool(forKey: Keys.glassDrops)
+        }
         if defaults.object(forKey: Keys.town) != nil {
             townEnabled = defaults.bool(forKey: Keys.town)
         }
@@ -180,10 +200,14 @@ final class WeatherState: ObservableObject {
     }
 
     func applyPreset(_ type: WeatherType, disableLiveSync: Bool = true) {
+        let wasRainy = weather.isRainy
         if disableLiveSync && liveWeatherSyncEnabled {
             liveWeatherSyncEnabled = false
         }
         weather = type
+        if wasRainy && type == .off {
+            rainbowTrigger.send()
+        }
         switch type {
         case .off:
             break
@@ -218,8 +242,18 @@ final class WeatherState: ObservableObject {
         if weather == .off {
             weather = lastActiveWeather
         } else {
+            let wasRainy = weather.isRainy
             weather = .off
+            if wasRainy {
+                rainbowTrigger.send()
+            }
         }
+    }
+
+    var focusTimeFormatted: String {
+        let m = focusRemainingSeconds / 60
+        let s = focusRemainingSeconds % 60
+        return String(format: "%02d:%02d", m, s)
     }
 
     func refreshLaunchAtLoginStatus() {

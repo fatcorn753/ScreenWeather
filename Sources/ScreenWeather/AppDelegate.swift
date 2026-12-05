@@ -12,6 +12,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var cancellables = Set<AnyCancellable>()
     private var hotKey: GlobalHotKey?
     private var liveWeatherTimer: Timer?
+    private var focusTimer: Timer?
+    private var focusWeatherBeforeBreak: WeatherType = .rain
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.setActivationPolicy(.accessory)
@@ -28,6 +30,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     func applicationWillTerminate(_ notification: Notification) {
         liveWeatherTimer?.invalidate()
+        focusTimer?.invalidate()
         tearDownOverlays()
     }
 
@@ -48,6 +51,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 state: state,
                 onRefreshLiveWeather: { [weak self] in
                     self?.fetchLiveWeatherNow()
+                },
+                onToggleFocusTimer: { [weak self] in
+                    self?.toggleFocusTimer()
+                },
+                onSkipFocusPhase: { [weak self] in
+                    self?.advanceFocusPhase()
+                },
+                onResetFocusTimer: { [weak self] in
+                    self?.resetFocusTimer()
                 },
                 onQuit: {
                     NSApp.terminate(nil)
@@ -97,6 +109,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             .sink { [weak self] in
                 guard let self else { return }
                 self.activeScreenOverlay()?.canvasView.triggerMeteor()
+            }
+            .store(in: &cancellables)
+
+        state.rainbowTrigger
+            .receive(on: RunLoop.main)
+            .sink { [weak self] in
+                self?.overlayWindows.forEach { $0.canvasView.triggerRainbow() }
             }
             .store(in: &cancellables)
 
@@ -162,6 +181,83 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             .withSymbolConfiguration(config)
         image?.isTemplate = true
         button.image = image
+        if state.focusPhase != .idle {
+            button.title = " \(state.focusTimeFormatted)"
+            button.imagePosition = .imageLeading
+        } else {
+            button.title = ""
+            button.imagePosition = .imageOnly
+        }
+    }
+
+    // MARK: - Pomodoro / Focus Timer
+
+    private func toggleFocusTimer() {
+        if state.focusRunning {
+            state.focusRunning = false
+            focusTimer?.invalidate()
+            focusTimer = nil
+        } else {
+            if state.focusPhase == .idle {
+                enterFocusPhase()
+            }
+            state.focusRunning = true
+            startFocusTick()
+        }
+        updateStatusIcon(for: state.weather)
+    }
+
+    private func resetFocusTimer() {
+        focusTimer?.invalidate()
+        focusTimer = nil
+        state.focusRunning = false
+        state.focusPhase = .idle
+        state.focusRemainingSeconds = 25 * 60
+        updateStatusIcon(for: state.weather)
+    }
+
+    private func enterFocusPhase() {
+        state.focusPhase = .focus
+        state.focusRemainingSeconds = 25 * 60
+        if state.weather == .off {
+            state.weather = focusWeatherBeforeBreak
+            state.intensity = 0.5
+        } else {
+            focusWeatherBeforeBreak = state.weather
+        }
+    }
+
+    private func advanceFocusPhase() {
+        if state.focusPhase == .focus || state.focusPhase == .idle {
+            // Switch to break: clear the rain and show a rainbow!
+            if state.weather != .off {
+                focusWeatherBeforeBreak = state.weather
+            }
+            state.focusPhase = .breakTime
+            state.focusRemainingSeconds = 5 * 60
+            state.weather = .off
+            state.rainbowTrigger.send()
+        } else {
+            enterFocusPhase()
+        }
+        updateStatusIcon(for: state.weather)
+    }
+
+    private func startFocusTick() {
+        focusTimer?.invalidate()
+        let timer = Timer(timeInterval: 1.0, repeats: true) { [weak self] _ in
+            Task { @MainActor in
+                guard let self, self.state.focusRunning else { return }
+                if self.state.focusRemainingSeconds > 1 {
+                    self.state.focusRemainingSeconds -= 1
+                } else {
+                    self.advanceFocusPhase()
+                }
+                self.updateStatusIcon(for: self.state.weather)
+            }
+        }
+        RunLoop.main.add(timer, forMode: .common)
+        focusTimer = timer
     }
 
     private func setupOverlays() {

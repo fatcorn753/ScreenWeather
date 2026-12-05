@@ -58,6 +58,36 @@ struct TownPerson {
     var pauseTimer: CGFloat       // occasional brief stop
     var shelteredAmount: CGFloat = 0  // 0...1 when sharing the mouse umbrella
     var heartPhase: CGFloat = 0
+    var buildingSnowmanID: UUID? = nil
+}
+
+enum CatCoat {
+    case black
+    case white
+    case ginger
+}
+
+struct TownCat {
+    let buildingIndex: Int
+    var x: CGFloat
+    var direction: CGFloat        // +1 right, -1 left
+    var coat: CatCoat
+    var walkPhase: CGFloat
+    var tailPhase: CGFloat
+    var isSitting: Bool
+    var stateTimer: CGFloat
+    var shelteredAmount: CGFloat = 0
+    var heartPhase: CGFloat = 0
+    var hopPhase: CGFloat = 0
+}
+
+struct TownSnowman {
+    let id: UUID = UUID()
+    let x: CGFloat
+    var progress: CGFloat         // 0.0 ... 1.0
+    var scale: CGFloat            // 0.85 ... 1.15
+    var scarfHue: CGFloat
+    var isComplete: Bool = false
 }
 
 struct TownCar {
@@ -85,10 +115,13 @@ final class MiniTownEngine {
     private(set) var lamps: [StreetLamp] = []
     private(set) var trees: [TownTree] = []
     private(set) var people: [TownPerson] = []
+    private(set) var cats: [TownCat] = []
+    private(set) var snowmen: [TownSnowman] = []
     private(set) var cars: [TownCar] = []
     private(set) var tram = TownTram(x: -120, direction: 1, speed: 52, length: 68, height: 18, active: false, cooldown: 5.0)
 
     private var windowToggleTimer: CGFloat = 0
+    private var snowmanSpawnCooldown: CGFloat = 4.0
 
     func resize(to newSize: CGSize) {
         guard newSize.width > 100, newSize.height > 100 else { return }
@@ -115,6 +148,10 @@ final class MiniTownEngine {
         }
         for i in 0..<trees.count {
             trees[i].snowDepth = 0
+        }
+        snowmen.removeAll()
+        for i in 0..<people.count {
+            people[i].buildingSnowmanID = nil
         }
     }
 
@@ -226,16 +263,47 @@ final class MiniTownEngine {
             if underMouseUmbrella {
                 // Pause happily under the user's umbrella
                 p.pauseTimer = 0.25
+                p.buildingSnowmanID = nil
+            } else if let smID = p.buildingSnowmanID {
+                // Actively building a snowman
+                if let smIdx = snowmen.firstIndex(where: { $0.id == smID }), !snowmen[smIdx].isComplete && isSnowing {
+                    snowmen[smIdx].progress = min(1.0, snowmen[smIdx].progress + dt * 0.22)
+                    p.walkPhase += dt * 4.5
+                    if snowmen[smIdx].progress >= 1.0 {
+                        snowmen[smIdx].isComplete = true
+                        p.buildingSnowmanID = nil
+                    }
+                } else {
+                    p.buildingSnowmanID = nil
+                }
             } else if p.pauseTimer > 0 {
                 p.pauseTimer = max(0, p.pauseTimer - dt)
             } else {
-                if !settings.weather.isRainy && CGFloat.random(in: 0...1) < dt * 0.06 {
-                    p.pauseTimer = CGFloat.random(in: 1.5...3.5)
-                } else {
-                    let rushMult: CGFloat = p.startledTimer > 0 ? 1.55 : 1.0
-                    let speed = p.baseSpeed * weatherSpeedMult * rushMult
-                    p.x += p.direction * speed * dt
-                    p.walkPhase += dt * (speed * 0.28)
+                // Chance to start building a snowman when snowing
+                if isSnowing && snowmen.count < 4 && snowmanSpawnCooldown <= 0 && p.x > 60 && p.x < size.width - 60 {
+                    let tooClose = snowmen.contains(where: { abs($0.x - p.x) < 120 })
+                    if !tooClose {
+                        let sm = TownSnowman(
+                            x: p.x + p.direction * 11,
+                            progress: 0.08,
+                            scale: CGFloat.random(in: 0.88...1.15),
+                            scarfHue: [0.0, 0.08, 0.58, 0.88].randomElement() ?? 0.0
+                        )
+                        snowmen.append(sm)
+                        p.buildingSnowmanID = sm.id
+                        snowmanSpawnCooldown = CGFloat.random(in: 6.0...12.0)
+                    }
+                }
+
+                if p.buildingSnowmanID == nil {
+                    if !settings.weather.isRainy && CGFloat.random(in: 0...1) < dt * 0.06 {
+                        p.pauseTimer = CGFloat.random(in: 1.5...3.5)
+                    } else {
+                        let rushMult: CGFloat = p.startledTimer > 0 ? 1.55 : 1.0
+                        let speed = p.baseSpeed * weatherSpeedMult * rushMult
+                        p.x += p.direction * speed * dt
+                        p.walkPhase += dt * (speed * 0.28)
+                    }
                 }
             }
 
@@ -247,6 +315,78 @@ final class MiniTownEngine {
             }
 
             people[i] = p
+        }
+
+        // 3.5. Update snowmen melting & cooldown
+        if isSnowing {
+            snowmanSpawnCooldown = max(0, snowmanSpawnCooldown - dt)
+        } else {
+            snowmanSpawnCooldown = 3.0
+            var smIdx = snowmen.count - 1
+            while smIdx >= 0 {
+                snowmen[smIdx].progress -= dt * (settings.weather.isRainy ? 0.28 : 0.12)
+                if snowmen[smIdx].progress <= 0.02 {
+                    snowmen.remove(at: smIdx)
+                }
+                smIdx -= 1
+            }
+        }
+
+        // 3.8. Update rooftop cats
+        for i in 0..<cats.count {
+            var cat = cats[i]
+            guard buildings.indices.contains(cat.buildingIndex) else { continue }
+            let b = buildings[cat.buildingIndex]
+            let catY = buildingRoofY(b, at: cat.x)
+
+            // Check if the user is sheltering the cat with the mouse umbrella!
+            let underUmbrella = settings.umbrellaEnabled
+                && umbrella.isActive
+                && abs(cat.x - umbrella.position.x) < (umbrella.radius * 0.9)
+                && umbrella.position.y > catY - 10
+                && umbrella.position.y < catY + 140
+
+            if underUmbrella {
+                cat.shelteredAmount = min(1.0, cat.shelteredAmount + dt * 4.5)
+                cat.heartPhase += dt * 4.0
+                cat.hopPhase += dt * 7.5
+                cat.isSitting = true
+                cat.tailPhase += dt * 5.2
+            } else {
+                cat.shelteredAmount = max(0.0, cat.shelteredAmount - dt * 2.5)
+                cat.tailPhase += dt * (cat.isSitting ? 2.4 : 3.6)
+
+                if settings.weather.isRainy {
+                    // Curl up near the roof edge to shelter from rain
+                    cat.isSitting = true
+                } else {
+                    cat.stateTimer -= dt
+                    if cat.stateTimer <= 0 {
+                        cat.isSitting.toggle()
+                        cat.stateTimer = cat.isSitting ? CGFloat.random(in: 3.0...7.5) : CGFloat.random(in: 2.5...6.0)
+                        if !cat.isSitting && Bool.random() {
+                            cat.direction *= -1
+                        }
+                    }
+
+                    if !cat.isSitting {
+                        let catSpeed: CGFloat = 13.0
+                        cat.x += cat.direction * catSpeed * dt
+                        cat.walkPhase += dt * 7.5
+                        let minX = b.x + 8
+                        let maxX = b.x + b.width - 8
+                        if cat.x <= minX {
+                            cat.x = minX
+                            cat.direction = 1
+                        } else if cat.x >= maxX {
+                            cat.x = maxX
+                            cat.direction = -1
+                        }
+                    }
+                }
+            }
+
+            cats[i] = cat
         }
 
         // 4. Update cars
@@ -285,6 +425,8 @@ final class MiniTownEngine {
         lamps.removeAll()
         trees.removeAll()
         people.removeAll()
+        cats.removeAll()
+        snowmen.removeAll()
         cars.removeAll()
 
         // Background skyline layer (softer, slightly taller silhouettes)
@@ -370,6 +512,46 @@ final class MiniTownEngine {
                 height: CGFloat.random(in: 9.5...11.5),
                 colorHue: carHues[idx % carHues.count]
             ))
+        }
+
+        // Rooftop cats perched on foreground buildings (prefer flat/sloped roofs)
+        let candidateIndices = buildings.indices.filter { idx in
+            let b = buildings[idx]
+            return b.depthLayer == 1 && b.width >= 42 && b.x > 30 && (b.x + b.width) < (width - 30)
+        }.shuffled()
+        let coats: [CatCoat] = [.black, .ginger, .white, .black]
+        let catCount = min(3, candidateIndices.count)
+        for idx in 0..<catCount {
+            let bIdx = candidateIndices[idx]
+            let b = buildings[bIdx]
+            cats.append(TownCat(
+                buildingIndex: bIdx,
+                x: b.x + b.width * CGFloat.random(in: 0.25...0.75),
+                direction: Bool.random() ? 1 : -1,
+                coat: coats[idx % coats.count],
+                walkPhase: CGFloat.random(in: 0...(2 * .pi)),
+                tailPhase: CGFloat.random(in: 0...(2 * .pi)),
+                isSitting: Bool.random(),
+                stateTimer: CGFloat.random(in: 2.0...6.0)
+            ))
+        }
+    }
+
+    private func buildingRoofY(_ b: TownBuilding, at x: CGFloat) -> CGFloat {
+        let clampedX = max(b.x, min(b.x + b.width, x))
+        switch b.roofStyle {
+        case .flat:
+            return b.height
+        case .gabled:
+            let mid = b.x + b.width * 0.5
+            let t = 1.0 - abs(clampedX - mid) / max(1, b.width * 0.5)
+            return b.height + b.roofHeight * max(0, t)
+        case .slopedLeft:
+            let t = (clampedX - b.x) / max(1, b.width)
+            return b.height + b.roofHeight * t
+        case .slopedRight:
+            let t = 1.0 - (clampedX - b.x) / max(1, b.width)
+            return b.height + b.roofHeight * t
         }
     }
 
@@ -481,6 +663,15 @@ final class MiniTownEngine {
             drawBuilding(b, in: ctx, alpha: alpha * 0.86, lighting: lighting)
         }
 
+        // 2.5. Rooftop cats
+        for cat in cats {
+            if buildings.indices.contains(cat.buildingIndex) {
+                let b = buildings[cat.buildingIndex]
+                let y = buildingRoofY(b, at: cat.x) + b.snowDepth * 0.4
+                drawCat(cat, roofY: y, in: ctx, alpha: alpha, weather: weather)
+            }
+        }
+
         // 3. Trees
         for tree in trees {
             drawTree(tree, in: ctx, alpha: alpha * 0.85)
@@ -499,6 +690,12 @@ final class MiniTownEngine {
         // 6. Miniature cars with headlights
         for car in cars {
             drawCar(car, in: ctx, alpha: alpha, lighting: lighting)
+        }
+
+        // 6.5. Mini snowmen built by townspeople
+        for sm in snowmen {
+            let groundY = min(14, groundSnowHeight(sm.x) * 0.55)
+            drawSnowman(sm, groundY: groundY, in: ctx, alpha: alpha)
         }
 
         // 7. Walking people (with mouse-umbrella heart reactions)
@@ -927,6 +1124,191 @@ final class MiniTownEngine {
         ctx.setStrokeColor(NSColor(calibratedWhite: 1.0, alpha: alpha * 0.85).cgColor)
         ctx.setLineWidth(1.1)
         ctx.strokePath()
+        ctx.restoreGState()
+    }
+
+    private func drawCat(_ cat: TownCat, roofY: CGFloat, in ctx: CGContext, alpha: CGFloat, weather: WeatherType) {
+        let coatColor: NSColor
+        let eyeColor: NSColor
+        switch cat.coat {
+        case .black:
+            coatColor = NSColor(calibratedWhite: 0.08, alpha: alpha * 0.96)
+            eyeColor = NSColor(calibratedRed: 1.0, green: 0.88, blue: 0.35, alpha: alpha)
+        case .white:
+            coatColor = NSColor(calibratedRed: 0.94, green: 0.94, blue: 0.96, alpha: alpha * 0.95)
+            eyeColor = NSColor(calibratedRed: 0.25, green: 0.65, blue: 0.45, alpha: alpha)
+        case .ginger:
+            coatColor = NSColor(calibratedRed: 0.86, green: 0.52, blue: 0.24, alpha: alpha * 0.95)
+            eyeColor = NSColor(calibratedRed: 0.16, green: 0.14, blue: 0.10, alpha: alpha)
+        }
+
+        let dir = cat.direction
+        let hop = cat.shelteredAmount > 0.2 ? max(0, sin(cat.hopPhase)) * 3.0 : 0
+        let baseY = roofY + hop
+
+        ctx.saveGState()
+        ctx.translateBy(x: cat.x, y: baseY)
+        ctx.scaleBy(x: dir, y: 1.0)
+        ctx.setFillColor(coatColor.cgColor)
+        ctx.setStrokeColor(coatColor.cgColor)
+        ctx.setLineCap(.round)
+
+        // Tail (swaying upright when happy/sitting, tucked when sheltering in rain)
+        let tailSway = sin(cat.tailPhase) * (cat.shelteredAmount > 0.2 ? 3.5 : 2.2)
+        let curledInRain = weather.isRainy && cat.shelteredAmount < 0.2
+        ctx.setLineWidth(1.8)
+        ctx.beginPath()
+        if curledInRain {
+            ctx.move(to: CGPoint(x: -4.0, y: 2.0))
+            ctx.addQuadCurve(to: CGPoint(x: 2.5, y: 1.5), control: CGPoint(x: -5.5, y: 0.5))
+        } else {
+            ctx.move(to: CGPoint(x: -4.2, y: 3.5))
+            ctx.addQuadCurve(
+                to: CGPoint(x: -6.5 + tailSway, y: 11.5),
+                control: CGPoint(x: -8.5, y: 7.0)
+            )
+        }
+        ctx.strokePath()
+
+        if cat.isSitting {
+            // Sitting / loaf body
+            let bodyH: CGFloat = curledInRain ? 5.0 : 6.8
+            ctx.fillEllipse(in: CGRect(x: -4.8, y: 0, width: 9.6, height: bodyH))
+
+            // Head
+            let headY: CGFloat = curledInRain ? 4.2 : 6.8
+            ctx.fillEllipse(in: CGRect(x: 0.2, y: headY - 2.6, width: 6.2, height: 5.6))
+
+            // Pointy ears
+            let ears = CGMutablePath()
+            ears.move(to: CGPoint(x: 1.2, y: headY + 2.2))
+            ears.addLine(to: CGPoint(x: 2.0, y: headY + 5.2))
+            ears.addLine(to: CGPoint(x: 3.4, y: headY + 2.5))
+            ears.move(to: CGPoint(x: 3.6, y: headY + 2.5))
+            ears.addLine(to: CGPoint(x: 5.0, y: headY + 5.2))
+            ears.addLine(to: CGPoint(x: 5.6, y: headY + 2.0))
+            ctx.addPath(ears)
+            ctx.fillPath()
+
+            // Glowing tiny eye
+            ctx.setFillColor(eyeColor.cgColor)
+            ctx.fillEllipse(in: CGRect(x: 4.1, y: headY - 0.3, width: 1.4, height: 1.4))
+        } else {
+            // Walking body
+            let step = sin(cat.walkPhase) * 2.0
+            ctx.setLineWidth(1.5)
+            ctx.beginPath()
+            ctx.move(to: CGPoint(x: -3.2, y: 3.5))
+            ctx.addLine(to: CGPoint(x: -3.2 - step, y: 0))
+            ctx.move(to: CGPoint(x: 3.2, y: 3.5))
+            ctx.addLine(to: CGPoint(x: 3.2 + step, y: 0))
+            ctx.strokePath()
+
+            ctx.fillEllipse(in: CGRect(x: -5.2, y: 2.5, width: 10.4, height: 5.0))
+            ctx.fillEllipse(in: CGRect(x: 2.8, y: 5.0, width: 5.8, height: 5.2))
+
+            // Ears
+            let ears = CGMutablePath()
+            ears.move(to: CGPoint(x: 3.8, y: 9.5))
+            ears.addLine(to: CGPoint(x: 4.6, y: 12.2))
+            ears.addLine(to: CGPoint(x: 5.8, y: 9.7))
+            ears.move(to: CGPoint(x: 6.0, y: 9.6))
+            ears.addLine(to: CGPoint(x: 7.2, y: 12.2))
+            ears.addLine(to: CGPoint(x: 7.8, y: 9.2))
+            ctx.addPath(ears)
+            ctx.fillPath()
+
+            // Eye
+            ctx.setFillColor(eyeColor.cgColor)
+            ctx.fillEllipse(in: CGRect(x: 6.5, y: 7.2, width: 1.3, height: 1.3))
+        }
+
+        ctx.restoreGState()
+
+        // Heart above cat when sheltered by mouse umbrella!
+        if cat.shelteredAmount > 0.12 {
+            let floatY = baseY + 17.5 + sin(cat.heartPhase) * 2.6
+            drawMiniHeart(at: CGPoint(x: cat.x, y: floatY), size: 6.8, in: ctx, alpha: cat.shelteredAmount * min(1.0, alpha + 0.15))
+        }
+    }
+
+    private func drawSnowman(_ sm: TownSnowman, groundY: CGFloat, in ctx: CGContext, alpha: CGFloat) {
+        let p = max(0, min(1, sm.progress))
+        guard p > 0.02 else { return }
+
+        let s = sm.scale
+        let snowColor = NSColor(calibratedRed: 0.96, green: 0.98, blue: 1.0, alpha: alpha * 0.96).cgColor
+        let outlineColor = NSColor(calibratedRed: 0.72, green: 0.82, blue: 0.94, alpha: alpha * 0.65).cgColor
+
+        ctx.saveGState()
+
+        // 1. Bottom snowball (builds 0.0 -> 0.45)
+        let bProg = min(1.0, p / 0.45)
+        let r1 = 6.2 * s * bProg
+        let c1Y = groundY + r1 * 0.85
+        let r1Rect = CGRect(x: sm.x - r1, y: c1Y - r1, width: r1 * 2, height: r1 * 2)
+        ctx.setFillColor(snowColor)
+        ctx.fillEllipse(in: r1Rect)
+        ctx.setStrokeColor(outlineColor)
+        ctx.setLineWidth(0.7)
+        ctx.strokeEllipse(in: r1Rect)
+
+        // 2. Top head snowball (builds 0.45 -> 0.85)
+        if p > 0.45 {
+            let hProg = min(1.0, (p - 0.45) / 0.40)
+            let r2 = 4.3 * s * hProg
+            let c2Y = c1Y + r1 + r2 * 0.62
+            let r2Rect = CGRect(x: sm.x - r2, y: c2Y - r2, width: r2 * 2, height: r2 * 2)
+            ctx.setFillColor(snowColor)
+            ctx.fillEllipse(in: r2Rect)
+            ctx.setStrokeColor(outlineColor)
+            ctx.strokeEllipse(in: r2Rect)
+
+            // 3. Scarf, eyes, carrot nose, and tiny bucket hat (0.85 -> 1.0)
+            if p > 0.82 {
+                let dAlpha = min(1.0, (p - 0.82) / 0.18) * alpha
+
+                // Cozy scarf around neck
+                let neckY = c2Y - r2 + 0.6
+                let scarfColor = NSColor(calibratedHue: sm.scarfHue, saturation: 0.78, brightness: 0.88, alpha: dAlpha).cgColor
+                ctx.setStrokeColor(scarfColor)
+                ctx.setLineCap(.round)
+                ctx.setLineWidth(2.2 * s)
+                ctx.beginPath()
+                ctx.move(to: CGPoint(x: sm.x - r2 * 0.85, y: neckY))
+                ctx.addLine(to: CGPoint(x: sm.x + r2 * 0.85, y: neckY))
+                ctx.move(to: CGPoint(x: sm.x + r2 * 0.45, y: neckY))
+                ctx.addLine(to: CGPoint(x: sm.x + r2 * 0.75, y: neckY - 3.8 * s))
+                ctx.strokePath()
+
+                // Coal eyes
+                ctx.setFillColor(NSColor(calibratedWhite: 0.12, alpha: dAlpha).cgColor)
+                ctx.fillEllipse(in: CGRect(x: sm.x - 1.8 * s, y: c2Y + 0.6 * s, width: 1.2 * s, height: 1.2 * s))
+                ctx.fillEllipse(in: CGRect(x: sm.x + 0.6 * s, y: c2Y + 0.6 * s, width: 1.2 * s, height: 1.2 * s))
+
+                // Carrot nose
+                ctx.setFillColor(NSColor(calibratedRed: 0.98, green: 0.50, blue: 0.12, alpha: dAlpha).cgColor)
+                ctx.beginPath()
+                ctx.move(to: CGPoint(x: sm.x, y: c2Y - 0.4 * s))
+                ctx.addLine(to: CGPoint(x: sm.x + 3.2 * s, y: c2Y - 1.0 * s))
+                ctx.addLine(to: CGPoint(x: sm.x, y: c2Y - 1.5 * s))
+                ctx.closePath()
+                ctx.fillPath()
+
+                // Tiny bucket hat
+                ctx.setFillColor(NSColor(calibratedRed: 0.76, green: 0.22, blue: 0.24, alpha: dAlpha).cgColor)
+                let hatY = c2Y + r2 - 0.8 * s
+                let hat = CGMutablePath()
+                hat.move(to: CGPoint(x: sm.x - 3.0 * s, y: hatY))
+                hat.addLine(to: CGPoint(x: sm.x - 2.3 * s, y: hatY + 3.8 * s))
+                hat.addLine(to: CGPoint(x: sm.x + 2.3 * s, y: hatY + 3.8 * s))
+                hat.addLine(to: CGPoint(x: sm.x + 3.0 * s, y: hatY))
+                hat.closeSubpath()
+                ctx.addPath(hat)
+                ctx.fillPath()
+            }
+        }
+
         ctx.restoreGState()
     }
 }

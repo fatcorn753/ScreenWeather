@@ -96,6 +96,18 @@ struct Meteor {
     var maxLife: CGFloat
 }
 
+struct GlassDrop {
+    var x: CGFloat
+    var y: CGFloat
+    var vy: CGFloat
+    var radius: CGFloat
+    var alpha: CGFloat
+    var stickTimer: CGFloat       // waits before sliding down
+    var isSliding: Bool
+    var wobblePhase: CGFloat
+    var trail: [CGPoint]
+}
+
 struct UmbrellaState {
     var position: CGPoint = .zero
     var velocity: CGVector = .zero
@@ -139,6 +151,7 @@ struct WeatherSettingsSnapshot {
     var windowInteractionEnabled: Bool
     var mouseInteractionEnabled: Bool
     var umbrellaEnabled: Bool
+    var glassDropsEnabled: Bool
     var townEnabled: Bool
     var townTimeMode: TownTimeMode
     var snowAccumulationEnabled: Bool
@@ -154,8 +167,13 @@ final class WeatherEngine {
     private(set) var fireflies: [Firefly] = []
     private(set) var twinkleStars: [TwinkleStar] = []
     private(set) var meteors: [Meteor] = []
+    private(set) var glassDrops: [GlassDrop] = []
     private(set) var lightningBolts: [LightningBolt] = []
     private(set) var flashAlpha: CGFloat = 0
+    private(set) var rainbowAlpha: CGFloat = 0
+    private var rainbowTimer: CGFloat = 0
+    private let rainbowDuration: CGFloat = 14.0
+    private var glassSpawnTimer: CGFloat = 0.5
 
     // Umbrella state & water droplets
     private(set) var umbrella = UmbrellaState()
@@ -307,6 +325,10 @@ final class WeatherEngine {
         ))
     }
 
+    func triggerRainbow() {
+        rainbowTimer = rainbowDuration
+    }
+
     func clearSnow() {
         for i in 0..<groundSnow.count {
             groundSnow[i] = 0
@@ -408,10 +430,11 @@ final class WeatherEngine {
         // 6. Update lightning
         updateLightning(dt: dt, settings: settings)
 
-        // 6.5. Update seasonal petals/leaves, fireflies, and meteors
+        // 6.5. Update seasonal petals/leaves, fireflies, meteors, rainbow, and glass drops
         updateSeasonalParticles(dt: dt, settings: settings, areaScale: areaScale)
         updateFireflies(dt: dt, settings: settings, areaScale: areaScale)
         updateMeteors(dt: dt, settings: settings, areaScale: areaScale)
+        updateRainbowAndGlassDrops(dt: dt, settings: settings, areaScale: areaScale)
 
         // 7. Update miniature town
         if settings.townEnabled {
@@ -1350,6 +1373,97 @@ final class WeatherEngine {
             meteors[i].y += meteors[i].vy * dt
             if meteors[i].life >= meteors[i].maxLife {
                 meteors.remove(at: i)
+            }
+            i -= 1
+        }
+    }
+
+    // MARK: - Rainbow & Window Glass Droplets
+
+    private func updateRainbowAndGlassDrops(dt: CGFloat, settings: WeatherSettingsSnapshot, areaScale: CGFloat) {
+        // Rainbow fade-in, hold, fade-out
+        if rainbowTimer > 0 {
+            rainbowTimer = max(0, rainbowTimer - dt)
+            let elapsedR = rainbowDuration - rainbowTimer
+            if elapsedR < 2.2 {
+                rainbowAlpha = (elapsedR / 2.2) * 0.28
+            } else if rainbowTimer < 4.0 {
+                rainbowAlpha = (rainbowTimer / 4.0) * 0.28
+            } else {
+                rainbowAlpha = 0.28
+            }
+            // Cancel rainbow early if storm resumes
+            if settings.weather.isRainy || settings.weather.isSnowy {
+                rainbowTimer = min(rainbowTimer, 1.5)
+            }
+        } else {
+            rainbowAlpha = 0
+        }
+
+        // Glass drops sticking to the screen pane during rain
+        let shouldSpawnGlass = settings.weather.isRainy && settings.glassDropsEnabled
+        let maxDrops = Int(26 * areaScale)
+
+        if shouldSpawnGlass && glassDrops.count < maxDrops {
+            glassSpawnTimer -= dt * (0.6 + settings.intensity * 1.1)
+            if glassSpawnTimer <= 0 {
+                glassSpawnTimer = CGFloat.random(in: 0.22...0.65)
+                glassDrops.append(GlassDrop(
+                    x: CGFloat.random(in: 24...(max(40, size.width - 24))),
+                    y: CGFloat.random(in: (size.height * 0.22)...(max(size.height * 0.25, size.height - 24))),
+                    vy: 0,
+                    radius: CGFloat.random(in: 2.2...4.4),
+                    alpha: CGFloat.random(in: 0.48...0.78),
+                    stickTimer: CGFloat.random(in: 1.5...5.5),
+                    isSliding: false,
+                    wobblePhase: CGFloat.random(in: 0...(2 * .pi)),
+                    trail: []
+                ))
+            }
+        }
+
+        var i = glassDrops.count - 1
+        while i >= 0 {
+            var d = glassDrops[i]
+            if !shouldSpawnGlass {
+                // Dry out gently when rain stops
+                d.alpha -= dt * 0.28
+                if d.alpha <= 0.02 {
+                    glassDrops.remove(at: i)
+                    i -= 1
+                    continue
+                }
+            }
+
+            if !d.isSliding {
+                d.stickTimer -= dt
+                if d.stickTimer <= 0 {
+                    d.isSliding = true
+                    d.vy = CGFloat.random(in: 18...42)
+                    d.trail.append(CGPoint(x: d.x, y: d.y))
+                }
+            } else {
+                // Slide down with slight organic meandering and periodic pauses
+                d.wobblePhase += dt * 5.0
+                let slideSpeed = d.vy * (0.65 + 0.5 * max(0, sin(d.wobblePhase * 0.6)))
+                d.x += sin(d.wobblePhase) * 6.5 * dt
+                d.y -= slideSpeed * dt
+                d.vy = min(135, d.vy + 14 * dt)
+
+                if let last = d.trail.last {
+                    if hypot(d.x - last.x, d.y - last.y) >= 4.0 {
+                        d.trail.append(CGPoint(x: d.x, y: d.y))
+                        if d.trail.count > 26 {
+                            d.trail.removeFirst()
+                        }
+                    }
+                }
+            }
+
+            if d.y < -15 {
+                glassDrops.remove(at: i)
+            } else {
+                glassDrops[i] = d
             }
             i -= 1
         }

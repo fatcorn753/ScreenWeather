@@ -3,6 +3,9 @@ import SwiftUI
 struct ControlPanelView: View {
     @ObservedObject var state: WeatherState
     let onRefreshLiveWeather: () -> Void
+    let onToggleFocusTimer: () -> Void
+    let onSkipFocusPhase: () -> Void
+    let onResetFocusTimer: () -> Void
     let onQuit: () -> Void
 
     private let columns = Array(repeating: GridItem(.flexible(), spacing: 6), count: 3)
@@ -135,6 +138,10 @@ struct ControlPanelView: View {
                     .toggleStyle(.switch)
                     .controlSize(.small)
 
+                Toggle("窓ガラスの水滴（雨天時）", isOn: $state.glassDropsEnabled)
+                    .toggleStyle(.switch)
+                    .controlSize(.small)
+
                 Toggle("ウィンドウ上端に当たる・積もる", isOn: $state.windowInteractionEnabled)
                     .toggleStyle(.switch)
                     .controlSize(.small)
@@ -181,6 +188,52 @@ struct ControlPanelView: View {
                     }
                     .buttonStyle(.bordered)
                     .controlSize(.small)
+                }
+            }
+
+            Divider()
+
+            // Pomodoro / Focus Timer section
+            VStack(alignment: .leading, spacing: 6) {
+                HStack {
+                    Label("集中タイマー", systemImage: "timer")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                    Spacer()
+                    Text(state.focusPhase.rawValue)
+                        .font(.caption2)
+                        .foregroundStyle(state.focusPhase == .breakTime ? .green : .secondary)
+                    Text(state.focusTimeFormatted)
+                        .font(.system(.caption, design: .monospaced).weight(.semibold))
+                }
+
+                HStack(spacing: 6) {
+                    Button {
+                        onToggleFocusTimer()
+                    } label: {
+                        Label(state.focusRunning ? "一時停止" : "開始", systemImage: state.focusRunning ? "pause.fill" : "play.fill")
+                            .frame(maxWidth: .infinity)
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .controlSize(.small)
+
+                    Button {
+                        onSkipFocusPhase()
+                    } label: {
+                        Image(systemName: "forward.end.fill")
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+                    .help("休憩／集中を切り替え（虹が出ます）")
+
+                    Button {
+                        onResetFocusTimer()
+                    } label: {
+                        Image(systemName: "arrow.counterclockwise")
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+                    .help("リセット")
                 }
             }
 
