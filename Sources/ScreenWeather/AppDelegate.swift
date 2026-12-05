@@ -163,9 +163,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             do {
                 let report = try await liveWeatherService.fetchCurrentWeather()
                 guard state.liveWeatherSyncEnabled else { return }
-                state.weather = report.weatherType
-                state.intensity = report.intensity
-                state.wind = report.windNormalized
+                // 集中タイマーの休憩中は、虹と晴れの状態を上書きしない
+                if state.focusPhase != .breakTime {
+                    state.weather = report.weatherType
+                    state.intensity = report.intensity
+                    state.wind = report.windNormalized
+                }
                 state.liveWeatherStatus = "\(report.city): \(report.description) \(Int(report.temperatureC.rounded()))℃"
             } catch {
                 guard state.liveWeatherSyncEnabled else { return }
@@ -211,6 +214,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         focusTimer?.invalidate()
         focusTimer = nil
         state.focusRunning = false
+        // 休憩中にリセットしたら、止めていた天候を戻す
+        if state.focusPhase == .breakTime && state.weather == .off {
+            state.weather = focusWeatherBeforeBreak
+        }
         state.focusPhase = .idle
         state.focusRemainingSeconds = 25 * 60
         updateStatusIcon(for: state.weather)
@@ -261,8 +268,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     private func setupOverlays() {
-        tearDownOverlays()
-        for screen in NSScreen.screens {
+        // 画面構成が変わっていない画面のオーバーレイは作り直さない(街の人・積雪を保つ)
+        let screens = NSScreen.screens
+        for window in overlayWindows where !screens.contains(where: { $0.frame == window.targetScreen.frame }) {
+            window.canvasView.stopLoop()
+            window.orderOut(nil)
+            window.close()
+        }
+        overlayWindows.removeAll { w in !screens.contains(where: { $0.frame == w.targetScreen.frame }) }
+        for screen in screens where !overlayWindows.contains(where: { $0.targetScreen.frame == screen.frame }) {
             let window = WeatherOverlayWindow(screen: screen, state: state)
             window.orderFrontRegardless()
             overlayWindows.append(window)

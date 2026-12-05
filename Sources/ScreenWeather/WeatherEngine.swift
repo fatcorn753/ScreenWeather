@@ -165,6 +165,11 @@ struct WeatherSettingsSnapshot {
     var townEnabled: Bool
     var townTimeMode: TownTimeMode
     var snowAccumulationEnabled: Bool
+    var lite: Bool = false
+    var chatEnabled: Bool = true
+    var dogsEnabled: Bool = true
+    var catsEnabled: Bool = false
+    var seasonalEnabled: Bool = true
 }
 
 final class WeatherEngine {
@@ -359,7 +364,7 @@ final class WeatherEngine {
         elapsed += dt
 
         // 1. Target particle counts
-        let areaScale = max(0.5, min(2.2, (size.width * size.height) / (1440.0 * 900.0)))
+        let areaScale = max(0.5, min(2.2, (size.width * size.height) / (1440.0 * 900.0))) * (settings.lite ? 0.5 : 1.0)
         let targetRain: Int
         let targetSnow: Int
 
@@ -782,7 +787,7 @@ final class WeatherEngine {
                 if flake.y <= groundHeight {
                     landed = true
                     if settings.snowAccumulationEnabled && flake.x >= 0 && flake.x <= size.width {
-                        addGroundSnow(at: flake.x, amount: flake.radius * 0.38)
+                        addGroundSnow(at: flake.x, amount: flake.radius * (settings.weather == .blizzard ? 0.06 : 0.17))
                     }
                 }
             }
@@ -818,13 +823,13 @@ final class WeatherEngine {
     private func scoopAndThrowSnow(at x: CGFloat, direction: CGFloat) {
         guard !groundSnow.isEmpty else { return }
         let centerIdx = max(0, min(groundSnow.count - 1, Int(x / groundBucketWidth)))
-        let scoopAmount: CGFloat = 2.6
+        let scoopAmount: CGFloat = 3.2
         var removed: CGFloat = 0
 
-        for offset in -2...2 {
+        for offset in -3...3 {
             let idx = centerIdx + offset
             guard idx >= 0 && idx < groundSnow.count else { continue }
-            let weight: CGFloat = offset == 0 ? 1.0 : (abs(offset) == 1 ? 0.72 : 0.35)
+            let weight: CGFloat = offset == 0 ? 1.0 : (abs(offset) == 1 ? 0.72 : (abs(offset) == 2 ? 0.35 : 0.2))
             let take = min(groundSnow[idx], scoopAmount * weight)
             groundSnow[idx] -= take
             removed += take
@@ -1472,7 +1477,7 @@ final class WeatherEngine {
         }
 
         // Glass drops sticking to the screen pane during rain
-        let shouldSpawnGlass = settings.weather.isRainy && settings.glassDropsEnabled
+        let shouldSpawnGlass = settings.weather.isRainy && settings.glassDropsEnabled && !settings.lite
         let maxDrops = Int(26 * areaScale)
 
         if shouldSpawnGlass && glassDrops.count < maxDrops {

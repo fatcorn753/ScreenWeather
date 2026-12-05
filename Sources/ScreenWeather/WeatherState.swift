@@ -69,6 +69,12 @@ final class WeatherState: ObservableObject {
         static let mouseInteraction = "sw.mouseInteraction"
         static let umbrella = "sw.umbrella"
         static let glassDrops = "sw.glassDrops"
+        static let lightMode = "sw.lightMode"
+        static let autoLite = "sw.autoLiteLowPower"
+        static let townChat = "sw.townChat"
+        static let townDogs = "sw.townDogs"
+        static let townCats = "sw.townCats"
+        static let townSeasonal = "sw.townSeasonal"
         static let town = "sw.town"
         static let townTimeMode = "sw.townTimeMode"
         static let snowAccumulation = "sw.snowAccumulation"
@@ -119,6 +125,33 @@ final class WeatherState: ObservableObject {
         didSet { if !isInitializing { defaults.set(glassDropsEnabled, forKey: Keys.glassDrops) } }
     }
 
+    /// 軽量モード: 30fps・粒子数半減・窓ガラスの水滴オフ・ウィンドウ走査を間引き(GPU/CPU 負荷を下げる)
+    @Published var lightModeEnabled: Bool = false {
+        didSet { if !isInitializing { defaults.set(lightModeEnabled, forKey: Keys.lightMode) } }
+    }
+
+    /// 低電力モードのときは自動で軽量モードにする
+    @Published var autoLiteOnLowPower: Bool = true {
+        didSet { if !isInitializing { defaults.set(autoLiteOnLowPower, forKey: Keys.autoLite) } }
+    }
+
+    @Published var townChatEnabled: Bool = true {
+        didSet { if !isInitializing { defaults.set(townChatEnabled, forKey: Keys.townChat) } }
+    }
+
+    @Published var townCatsEnabled: Bool = false {
+        didSet { if !isInitializing { defaults.set(townCatsEnabled, forKey: Keys.townCats) } }
+    }
+
+    @Published var townDogsEnabled: Bool = true {
+        didSet { if !isInitializing { defaults.set(townDogsEnabled, forKey: Keys.townDogs) } }
+    }
+
+    /// 季節の行動(落ち葉掃き・お花見)
+    @Published var townSeasonalEnabled: Bool = true {
+        didSet { if !isInitializing { defaults.set(townSeasonalEnabled, forKey: Keys.townSeasonal) } }
+    }
+
     @Published var townEnabled: Bool = true {
         didSet { if !isInitializing { defaults.set(townEnabled, forKey: Keys.town) } }
     }
@@ -137,6 +170,7 @@ final class WeatherState: ObservableObject {
 
     @Published var liveWeatherStatus: String = ""
     @Published var launchAtLogin: Bool = false
+    @Published var launchAtLoginMessage: String = ""
 
     // Pomodoro / Focus timer state
     @Published var focusPhase: FocusPhase = .idle
@@ -185,6 +219,24 @@ final class WeatherState: ObservableObject {
         if defaults.object(forKey: Keys.glassDrops) != nil {
             glassDropsEnabled = defaults.bool(forKey: Keys.glassDrops)
         }
+        if defaults.object(forKey: Keys.lightMode) != nil {
+            lightModeEnabled = defaults.bool(forKey: Keys.lightMode)
+        }
+        if defaults.object(forKey: Keys.autoLite) != nil {
+            autoLiteOnLowPower = defaults.bool(forKey: Keys.autoLite)
+        }
+        if defaults.object(forKey: Keys.townChat) != nil {
+            townChatEnabled = defaults.bool(forKey: Keys.townChat)
+        }
+        if defaults.object(forKey: Keys.townCats) != nil {
+            townCatsEnabled = defaults.bool(forKey: Keys.townCats)
+        }
+        if defaults.object(forKey: Keys.townDogs) != nil {
+            townDogsEnabled = defaults.bool(forKey: Keys.townDogs)
+        }
+        if defaults.object(forKey: Keys.townSeasonal) != nil {
+            townSeasonalEnabled = defaults.bool(forKey: Keys.townSeasonal)
+        }
         if defaults.object(forKey: Keys.town) != nil {
             townEnabled = defaults.bool(forKey: Keys.town)
         }
@@ -204,6 +256,8 @@ final class WeatherState: ObservableObject {
         if disableLiveSync && liveWeatherSyncEnabled {
             liveWeatherSyncEnabled = false
         }
+        // 同じ天気を押し直しても、調整済みの強さ・風向きは保つ
+        if type == weather { return }
         weather = type
         if wasRainy && type == .off {
             rainbowTrigger.send()
@@ -267,9 +321,13 @@ final class WeatherState: ObservableObject {
             } else {
                 try SMAppService.mainApp.unregister()
             }
+            launchAtLoginMessage = ""
         } catch {
-            // Best-effort; status refresh reflects actual state
+            launchAtLoginMessage = "自動起動を変更できませんでした（アプリを /Applications に置くと成功しやすくなります）"
         }
         refreshLaunchAtLoginStatus()
+        if enabled && SMAppService.mainApp.status == .requiresApproval {
+            launchAtLoginMessage = "システム設定 > 一般 > ログイン項目 で許可してください"
+        }
     }
 }

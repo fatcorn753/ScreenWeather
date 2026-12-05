@@ -27,6 +27,16 @@ struct TownBuilding {
     let rows: Int
     var windows: [TownWindow]
     var snowDepth: CGFloat = 0
+    // (1) 煙突
+    var hasChimney: Bool = false
+    var chimneyOffset: CGFloat = 0     // 建物左端からの x
+    var smokeTimer: CGFloat = 0
+    var smokeFactor: CGFloat = 1
+    // (2) 物干し
+    var hasClothesline: Bool = false
+    var laundryAmount: CGFloat = 1     // 1 = 干してある, 0 = 取り込み済み
+    var laundryHues: [CGFloat] = []
+    var laundrySeed: CGFloat = 0
 
     var roofTopY: CGFloat {
         height + roofHeight
@@ -63,6 +73,43 @@ struct TownPerson {
     var shovelPhase: CGFloat = 0
     var shovelDuration: CGFloat = 0
     var didScoopThisCycle: Bool = false
+
+    let id = UUID()
+    var standing: Bool = false        // 毎フレーム更新。立ち止まり中の描画用
+    var idlePhase: CGFloat = CGFloat.random(in: 0...(2 * .pi))
+    var fade: CGFloat = 1             // 電停での乗降フェード
+    // (4) 犬
+    var hasDog: Bool = false
+    var dogX: CGFloat = 0
+    var dogPhase: CGFloat = 0
+    var dogTail: CGFloat = 0
+    var dogHop: CGFloat = 0
+    var dogCoat: Int = 0
+    // (3) 立ち話
+    var chatPartnerID: UUID? = nil
+    var chatTimer: CGFloat = 0
+    var chatPhase: CGFloat = 0
+    var chatRole: CGFloat = 0
+    var chatSlotX: CGFloat = 0
+    var chatOriginalDirection: CGFloat = 1
+    var chatCooldown: CGFloat = 0
+    // (3) 電停
+    var stopIndex: Int? = nil
+    var waitTimer: CGFloat = 0
+    var isBoarding: Bool = false
+    var boardDelay: CGFloat = 0
+    var boardTargetX: CGFloat = 0
+    var isRiding: Bool = false
+    var isAlighting: Bool = false
+    // (5) 落ち葉掃き / お花見
+    var isSweeping: Bool = false
+    var sweepPhase: CGFloat = 0
+    var sweepDuration: CGFloat = 0
+    var sweepPileID: UUID? = nil
+    var picnicID: UUID? = nil
+    var seatX: CGFloat = 0
+    var isSitting: Bool = false
+    var sitBlend: CGFloat = 0
 }
 
 enum CatCoat {
@@ -111,6 +158,43 @@ struct TownTram {
     var height: CGFloat
     var active: Bool
     var cooldown: CGFloat
+    var currentSpeed: CGFloat = 0
+    var isDwelling: Bool = false
+    var dwellTimer: CGFloat = 0
+    var servedStops: Set<Int> = []
+}
+
+struct TramStop {
+    let x: CGFloat
+}
+
+struct SmokePuff {
+    var x: CGFloat
+    var y: CGFloat
+    var vy: CGFloat
+    var age: CGFloat
+    var life: CGFloat
+    var radius: CGFloat
+    var peak: CGFloat
+    var seed: CGFloat
+}
+
+struct LeafPile {
+    let id = UUID()
+    var x: CGFloat
+    var amount: CGFloat
+    var isBurning: Bool = false
+    var burnTimer: CGFloat = 0
+    var smokeTimer: CGFloat = 0
+    var glowPhase: CGFloat = CGFloat.random(in: 0...(2 * .pi))
+}
+
+struct PicnicSpot {
+    let id = UUID()
+    var x: CGFloat
+    var amount: CGFloat = 0
+    var age: CGFloat = 0
+    var hue: CGFloat
 }
 
 final class MiniTownEngine {
@@ -123,6 +207,19 @@ final class MiniTownEngine {
     private(set) var snowmen: [TownSnowman] = []
     private(set) var cars: [TownCar] = []
     private(set) var tram = TownTram(x: -120, direction: 1, speed: 52, length: 68, height: 18, active: false, cooldown: 5.0)
+    private(set) var stops: [TramStop] = []
+    private(set) var smoke: [SmokePuff] = []
+    private(set) var leafPiles: [LeafPile] = []
+    private(set) var picnics: [PicnicSpot] = []
+    private var clock: CGFloat = 0
+    private var windNow: CGFloat = 0
+    private var picnicCooldown: CGFloat = 3.0
+    private var dogsVisible = true
+    private var catsVisible = false
+    // 建物・木・街灯は変化が少ないのでレイヤーにキャッシュし、変わったときだけ描き直す
+    private var staticVersion = 0
+    private var staticImage: CGImage?
+    private var staticKey = 0
 
     private var windowToggleTimer: CGFloat = 0
     private var snowmanSpawnCooldown: CGFloat = 4.0
@@ -191,6 +288,11 @@ final class MiniTownEngine {
         onScoopSnow: (CGFloat, CGFloat) -> Void
     ) {
         guard size.width > 0 else { return }
+        clock += dt
+        windNow = settings.wind
+        dogsVisible = settings.dogsEnabled
+        catsVisible = settings.catsEnabled
+        let seasonalWeather: WeatherType = settings.seasonalEnabled ? settings.weather : .off
 
         // 1. Update roof & tree snow accumulation / melting
         let isSnowing = settings.weather.isSnowy && settings.snowAccumulationEnabled
@@ -219,6 +321,7 @@ final class MiniTownEngine {
             if let bIdx = buildings.indices.randomElement(), !buildings[bIdx].windows.isEmpty {
                 if let wIdx = buildings[bIdx].windows.indices.randomElement() {
                     buildings[bIdx].windows[wIdx].isLit.toggle()
+                    staticVersion += 1
                 }
             }
         }
@@ -237,9 +340,18 @@ final class MiniTownEngine {
 
         for i in 0..<people.count {
             var p = people[i]
+            p.standing = false
+            p.idlePhase += dt * 1.3
+            p.chatCooldown = max(0, p.chatCooldown - dt)
+            p.sitBlend += ((p.isSitting ? 1.0 : 0.0) - p.sitBlend) * min(1, dt * 4.0)
+            if p.isAlighting {
+                p.fade = min(1, p.fade + dt * 1.8)
+                if p.fade >= 1 { p.isAlighting = false }
+            }
 
             // Check if the user is holding the mouse umbrella right over this person!
             let underMouseUmbrella = settings.umbrellaEnabled
+                && !p.isRiding && !p.isBoarding && p.fade > 0.9
                 && umbrella.isActive
                 && abs(p.x - umbrella.position.x) < (umbrella.radius * 0.95)
                 && umbrella.position.y > 10
@@ -276,16 +388,120 @@ final class MiniTownEngine {
                 p.pauseTimer = 0.25
                 p.buildingSnowmanID = nil
                 p.isShoveling = false
+                if p.chatPartnerID != nil {
+                    p.chatPartnerID = nil
+                    p.chatCooldown = 14
+                }
+                p.stopIndex = nil
+                p.isSweeping = false
+                p.sweepPileID = nil
+                p.picnicID = nil
+                p.isSitting = false
+            } else if p.isRiding {
+                p.standing = true
+            } else if p.isBoarding {
+                if !tram.isDwelling {
+                    p.isBoarding = false
+                    p.stopIndex = nil
+                    p.fade = 1
+                } else if p.boardDelay > 0 {
+                    p.boardDelay -= dt
+                    p.standing = true
+                } else if abs(p.boardTargetX - p.x) > 1.5 {
+                    p.direction = p.boardTargetX > p.x ? 1 : -1
+                    p.x += p.direction * 22 * dt
+                    p.walkPhase += dt * 6.2
+                } else {
+                    // ドア付近でフェードアウトして乗車
+                    p.standing = true
+                    p.fade = max(0, p.fade - dt * 2.2)
+                    if p.fade <= 0 {
+                        p.isBoarding = false
+                        p.isRiding = true
+                        p.stopIndex = nil
+                    }
+                }
+            } else if let pid = p.chatPartnerID {
+                if let pj = people.firstIndex(where: { $0.id == pid }), people[pj].chatPartnerID == p.id {
+                    p.chatTimer -= dt
+                    p.chatPhase += dt
+                    p.standing = true
+                    let dx = p.chatSlotX - p.x
+                    if abs(dx) > 0.6 {
+                        p.x += (dx > 0 ? 1 : -1) * min(abs(dx), 16 * dt)
+                        p.walkPhase += dt * 4.5
+                        p.standing = false
+                    }
+                    if p.chatTimer <= 0 {
+                        p.chatPartnerID = nil
+                        p.direction = p.chatOriginalDirection
+                        p.chatCooldown = 14
+                    }
+                } else {
+                    p.chatPartnerID = nil
+                    p.direction = p.chatOriginalDirection
+                    p.chatCooldown = 14
+                }
+            } else if let sIdx = p.stopIndex, stops.indices.contains(sIdx) {
+                // 電停で電車を待つ
+                p.waitTimer -= dt
+                let mates = people.indices.filter { people[$0].stopIndex == sIdx }
+                let k = mates.firstIndex(of: i) ?? 0
+                let slot = stops[sIdx].x + (k == 0 ? -4 : 5)
+                if abs(slot - p.x) > 0.9 {
+                    p.direction = slot > p.x ? 1 : -1
+                    p.x += p.direction * 14 * dt
+                    p.walkPhase += dt * 4.0
+                } else {
+                    p.standing = true
+                    if tram.active { p.direction = -tram.direction }
+                }
+                if p.waitTimer <= 0 || (!tram.active && tram.cooldown > 20) {
+                    p.stopIndex = nil
+                }
+            } else if p.isSweeping {
+                let pileIdx = leafPiles.firstIndex(where: { $0.id == p.sweepPileID })
+                p.sweepDuration -= dt
+                if seasonalWeather != .autumn || p.sweepDuration <= 0 || pileIdx == nil {
+                    p.isSweeping = false
+                    p.sweepPileID = nil
+                } else {
+                    p.standing = true
+                    p.sweepPhase += dt * 3.4
+                    if p.sweepPhase >= 2 * .pi {
+                        p.sweepPhase -= 2 * .pi
+                        if let pi = pileIdx { leafPiles[pi].amount = min(1, leafPiles[pi].amount + 0.15) }
+                    }
+                }
+            } else if let pid = p.picnicID {
+                if seasonalWeather == .sakura, let spot = picnics.first(where: { $0.id == pid }) {
+                    if !p.isSitting {
+                        let dx = p.seatX - p.x
+                        if abs(dx) > 1.2 {
+                            p.direction = dx > 0 ? 1 : -1
+                            p.x += p.direction * 24 * dt
+                            p.walkPhase += dt * 6.5
+                        } else {
+                            p.isSitting = true
+                            p.direction = p.seatX < spot.x ? 1 : -1
+                        }
+                    } else {
+                        p.standing = true
+                    }
+                } else {
+                    p.picnicID = nil
+                    p.isSitting = false
+                }
             } else if p.isShoveling {
                 let targetX = p.x + p.direction * 9
                 let snowHere = groundSnowHeight(targetX)
                 p.shovelDuration -= dt
-                if snowHere < 4.0 || p.shovelDuration <= 0 || settings.weather.isRainy {
+                if snowHere < 2.5 || p.shovelDuration <= 0 || settings.weather.isRainy {
                     p.isShoveling = false
                 } else {
                     // Cycle 0 ... 2*pi: scoop at bottom, toss snow upward around pi
                     let prevPhase = p.shovelPhase
-                    p.shovelPhase += dt * 5.2
+                    p.shovelPhase += dt * 6.0
                     if p.shovelPhase >= 2 * .pi {
                         p.shovelPhase -= 2 * .pi
                         p.didScoopThisCycle = false
@@ -311,12 +527,14 @@ final class MiniTownEngine {
                 p.pauseTimer = max(0, p.pauseTimer - dt)
             } else {
                 // Check if snow is deep enough here to start shoveling!
+                // 降雪量と釣り合うよう、人数に応じて雪かきの担当を増やす
                 let activeShovelers = people.filter { $0.isShoveling }.count
+                let maxShovelers = max(3, people.count / 3)
                 let snowAhead = groundSnowHeight(p.x + p.direction * 9)
-                if !settings.weather.isRainy && snowAhead >= 9.5 && activeShovelers < 3 && CGFloat.random(in: 0...1) < dt * 0.65 {
+                if !settings.weather.isRainy && snowAhead >= 8.0 && activeShovelers < maxShovelers && CGFloat.random(in: 0...1) < dt * 1.2 {
                     p.isShoveling = true
                     p.shovelPhase = 0
-                    p.shovelDuration = CGFloat.random(in: 4.5...9.0)
+                    p.shovelDuration = CGFloat.random(in: 5.0...10.0)
                     p.didScoopThisCycle = false
                 } else if isSnowing && snowmen.count < 4 && snowmanSpawnCooldown <= 0 && p.x > 60 && p.x < size.width - 60 {
                     let tooClose = snowmen.contains(where: { abs($0.x - p.x) < 120 })
@@ -333,7 +551,37 @@ final class MiniTownEngine {
                     }
                 }
 
-                if p.buildingSnowmanID == nil && !p.isShoveling {
+                // 電停で待つ / 落ち葉掃きを始める
+                if p.buildingSnowmanID == nil && !p.isShoveling && p.sitBlend < 0.2 {
+                    if !p.hasDog, !stops.isEmpty, !tram.isDwelling,
+                       tram.active || tram.cooldown < 16,
+                       let sIdx = stops.firstIndex(where: { abs($0.x - p.x) < 4 }),
+                       people.filter({ $0.stopIndex == sIdx }).count < 2,
+                       !(tram.active && (tram.servedStops.contains(sIdx) || (stops[sIdx].x - tram.x) * tram.direction < 0)),
+                       CGFloat.random(in: 0...1) < dt * 0.8 {
+                        p.stopIndex = sIdx
+                        p.waitTimer = CGFloat.random(in: 18...30)
+                    } else if seasonalWeather == .autumn, !p.hasDog,
+                              p.x > 50, p.x < size.width - 50,
+                              people.filter({ $0.isSweeping }).count < 2,
+                              leafPiles.count < 3,
+                              !leafPiles.contains(where: { abs($0.x - (p.x + p.direction * 10)) < 70 }),
+                              CGFloat.random(in: 0...1) < dt * 0.3 {
+                        let pile = LeafPile(x: p.x + p.direction * 10, amount: 0.12)
+                        leafPiles.append(pile)
+                        p.isSweeping = true
+                        p.sweepPileID = pile.id
+                        p.sweepPhase = 0
+                        p.sweepDuration = CGFloat.random(in: 9...16)
+                    }
+                }
+
+                if p.stopIndex != nil || p.isSweeping {
+                    // 状態切り替え直後のフレームは動かない
+                    p.standing = true
+                } else if p.sitBlend >= 0.2 {
+                    p.standing = true
+                } else if p.buildingSnowmanID == nil && !p.isShoveling {
                     if !settings.weather.isRainy && CGFloat.random(in: 0...1) < dt * 0.06 {
                         p.pauseTimer = CGFloat.random(in: 1.5...3.5)
                     } else {
@@ -346,14 +594,62 @@ final class MiniTownEngine {
             }
 
             // Wrap around screen edges smoothly
+            let xBeforeWrap = p.x
             if p.x > size.width + 24 {
                 p.x = -24
             } else if p.x < -24 {
                 p.x = size.width + 24
             }
+            p.dogX += p.x - xBeforeWrap
+
+            if p.hasDog {
+                updateDog(&p, dt: dt, weather: settings.weather)
+            }
 
             people[i] = p
         }
+
+        // 3.2. 立ち話の開始(すれ違う2人が低確率で向かい合う)
+        if settings.chatEnabled && people.filter({ $0.chatPartnerID != nil }).count < 4 {
+            outer: for i in 0..<people.count {
+                for j in (i + 1)..<max(i + 1, people.count) {
+                    var a = people[i]
+                    var b = people[j]
+                    if a.x > b.x { swap(&a, &b) }   // a = 左, b = 右
+                    guard a.direction > 0, b.direction < 0, b.x - a.x < 14 else { continue }
+                    guard isChatReady(a), isChatReady(b) else { continue }
+                    guard CGFloat.random(in: 0...1) < dt * 0.7 else { continue }
+                    let li = people[i].x <= people[j].x ? i : j
+                    let ri = li == i ? j : i
+                    let gap: CGFloat = (people[li].hasDog || people[ri].hasDog) ? 21 : 11
+                    let mid = (people[li].x + people[ri].x) * 0.5
+                    let duration = CGFloat.random(in: 6.0...10.5)
+                    let phase0 = CGFloat.random(in: 0...(2 * .pi))
+                    people[li].chatPartnerID = people[ri].id
+                    people[ri].chatPartnerID = people[li].id
+                    for (idx, role, slot, face) in [(li, CGFloat(0), mid - gap * 0.5, CGFloat(1)),
+                                                    (ri, CGFloat(1), mid + gap * 0.5, CGFloat(-1))] {
+                        people[idx].chatTimer = duration
+                        people[idx].chatPhase = phase0
+                        people[idx].chatRole = role
+                        people[idx].chatSlotX = slot
+                        people[idx].chatOriginalDirection = people[idx].direction
+                        people[idx].direction = face
+                        people[idx].pauseTimer = 0
+                    }
+                    break outer
+                }
+            }
+        }
+
+        // 3.3. お花見スポット(桜の日だけ。木の下にレジャーシート)
+        updatePicnics(dt: dt, weather: seasonalWeather)
+
+        // 3.4. 落ち葉の山(掃き集め・焼き芋の煙)
+        updateLeafPiles(dt: dt, weather: seasonalWeather)
+
+        // 3.45. 屋根の上: 煙突の煙・洗濯物
+        updateRooftopLife(dt: dt, settings: settings)
 
         // 3.5. Update snowmen melting & cooldown
         if isSnowing {
@@ -437,13 +733,41 @@ final class MiniTownEngine {
             }
         }
 
-        // 5. Update occasional streetcar / tram
+        // 5. Update occasional streetcar / tram (電停で減速・停車・乗降)
         if tram.active {
-            tram.x += tram.direction * tram.speed * dt
+            if tram.isDwelling {
+                tram.currentSpeed = 0
+                tram.dwellTimer -= dt
+                let busy = people.contains { $0.isBoarding || $0.isAlighting }
+                if tram.dwellTimer <= 0 && !busy {
+                    tram.isDwelling = false
+                }
+            } else {
+                var target = tram.speed
+                for (idx, stop) in stops.enumerated() where !tram.servedStops.contains(idx) {
+                    let d = (stop.x - tram.x) * tram.direction
+                    if d > -1.5 && d < 80 {
+                        target = min(target, max(6, tram.speed * d / 80))
+                        if d <= 1.5 {
+                            beginDwell(at: idx)
+                            break
+                        }
+                    }
+                }
+                if !tram.isDwelling {
+                    if tram.currentSpeed < target {
+                        tram.currentSpeed = min(target, tram.currentSpeed + 24 * dt)
+                    } else {
+                        tram.currentSpeed = target
+                    }
+                    tram.x += tram.direction * tram.currentSpeed * dt
+                }
+            }
             if (tram.direction > 0 && tram.x > size.width + tram.length + 40)
                 || (tram.direction < 0 && tram.x < -tram.length - 40) {
                 tram.active = false
                 tram.cooldown = CGFloat.random(in: 12...24)
+                releaseRiders()
             }
         } else {
             tram.cooldown -= dt
@@ -452,13 +776,254 @@ final class MiniTownEngine {
                 tram.direction = Bool.random() ? 1 : -1
                 tram.x = tram.direction > 0 ? -tram.length - 20 : size.width + tram.length + 20
                 tram.speed = CGFloat.random(in: 48...64)
+                tram.currentSpeed = tram.speed
+                tram.isDwelling = false
+                tram.servedStops = []
             }
+        }
+    }
+
+    // MARK: - 暮らしの動き(煙突・洗濯物・立ち話・電停・犬・季節行事)
+
+    private func resolvedMode(_ mode: TownTimeMode) -> TownTimeMode {
+        guard mode == .auto else { return mode }
+        let hour = Calendar.current.component(.hour, from: Date())
+        if hour >= 7 && hour < 16 { return .day }
+        if hour >= 16 && hour < 19 { return .evening }
+        return .night
+    }
+
+    private func isChatReady(_ p: TownPerson) -> Bool {
+        p.chatPartnerID == nil && p.chatCooldown <= 0
+            && !p.isShoveling && p.buildingSnowmanID == nil && p.pauseTimer <= 0
+            && p.shelteredAmount < 0.05 && p.stopIndex == nil
+            && !p.isRiding && !p.isBoarding && !p.isAlighting
+            && !p.isSweeping && p.picnicID == nil && p.sitBlend < 0.05
+            && p.fade >= 1 && p.x > 20 && p.x < size.width - 20
+    }
+
+    /// 犬: 飼い主の少し前をトコトコ歩く。雪ではピョンピョン、雨は飼い主の近くを早足、立ち話中は尻尾ブンブン。
+    private func updateDog(_ p: inout TownPerson, dt: CGFloat, weather: WeatherType) {
+        let rainy = weather.isRainy
+        let snowy = weather.isSnowy
+        let chatting = p.chatPartnerID != nil
+        let offset: CGFloat = chatting ? 7.5 : (rainy ? 6.5 : (p.standing ? 9 : 12))
+        let target = p.x + p.direction * offset
+        p.dogX += (target - p.dogX) * min(1, dt * (rainy ? 7 : 5))
+
+        let ownerMoving = !p.standing
+        if ownerMoving {
+            p.dogPhase += dt * (rainy ? 15 : (snowy ? 11 : 9.5))
+        }
+        p.dogTail += dt * (chatting ? 17 : (snowy ? 13 : 8.5))
+        if chatting {
+            p.dogHop += dt * 4.2
+        } else if snowy && ownerMoving {
+            p.dogHop += dt * 8.5
+        }
+    }
+
+    private func beginDwell(at idx: Int) {
+        tram.isDwelling = true
+        tram.currentSpeed = 0
+        tram.x = stops[idx].x
+        tram.dwellTimer = CGFloat.random(in: 4.5...6.5)
+        tram.servedStops.insert(idx)
+
+        // 降車
+        for i in 0..<people.count where people[i].isRiding {
+            guard CGFloat.random(in: 0...1) < 0.6 else { continue }
+            people[i].isRiding = false
+            people[i].isAlighting = true
+            people[i].fade = 0
+            people[i].x = tram.x + (CGFloat.random(in: 0...1) < 0.5 ? -14 : 14)
+            people[i].direction = Bool.random() ? 1 : -1
+            people[i].stopIndex = nil
+        }
+        // 乗車
+        var k = 0
+        for i in 0..<people.count where people[i].stopIndex == idx && !people[i].isBoarding && !people[i].isRiding {
+            people[i].isBoarding = true
+            people[i].boardDelay = 0.6 + CGFloat(k) * 0.7
+            people[i].boardTargetX = tram.x + (k % 2 == 0 ? -14 : 14)
+            k += 1
+        }
+    }
+
+    /// 電車が画面外へ出たら、残りの乗客は別の場所で降りたことにして戻す。
+    private func releaseRiders() {
+        for i in 0..<people.count where people[i].isRiding {
+            people[i].isRiding = false
+            people[i].isAlighting = true
+            people[i].fade = 0
+            people[i].x = stops.randomElement()?.x ?? CGFloat.random(in: 40...max(41, size.width - 40))
+            people[i].direction = Bool.random() ? 1 : -1
+        }
+    }
+
+    private func updatePicnics(dt: CGFloat, weather: WeatherType) {
+        let sakura = weather == .sakura
+        picnicCooldown = max(0, picnicCooldown - dt)
+
+        for si in stride(from: picnics.count - 1, through: 0, by: -1) {
+            var spot = picnics[si]
+            spot.age += dt
+            let id = spot.id
+            let someoneNear = people.contains { $0.picnicID == id && abs($0.x - $0.seatX) < 14 }
+            let someoneSeated = people.contains { $0.picnicID == id && $0.isSitting }
+            if sakura && (someoneNear || someoneSeated) {
+                spot.amount = min(1, spot.amount + dt * 1.2)
+            } else if !sakura {
+                spot.amount = max(0, spot.amount - dt * 0.9)
+            }
+            let expired = (sakura && spot.age > 45 && !someoneSeated) || (!sakura && spot.amount <= 0)
+            if expired {
+                picnics.remove(at: si)
+            } else {
+                picnics[si] = spot
+            }
+        }
+
+        let maxSpots = size.width > 900 ? 2 : 1
+        guard sakura, picnicCooldown <= 0, picnics.count < maxSpots, !trees.isEmpty else { return }
+        let candidates = trees.filter { $0.x > 60 && $0.x < size.width - 60 }
+        guard let tree = candidates.randomElement() else { picnicCooldown = 8; return }
+        let side: CGFloat = Bool.random() ? 1 : -1
+        let cx = tree.x + side * max(13, tree.crownRadius * 0.6 + 4)
+        guard !picnics.contains(where: { abs($0.x - cx) < 60 }) else { picnicCooldown = 8; return }
+
+        let wantCount = Bool.random() ? 2 : 1
+        let free = people.indices
+            .filter { idx in
+                let q = people[idx]
+                return !q.hasDog && isChatReady(q) && q.pauseTimer <= 0
+            }
+            .sorted { abs(people[$0].x - cx) < abs(people[$1].x - cx) }
+        guard !free.isEmpty else { picnicCooldown = 6; return }
+
+        let spot = PicnicSpot(x: cx, hue: [0.0, 0.03, 0.58, 0.95].randomElement() ?? 0.0)
+        picnics.append(spot)
+        for (n, idx) in free.prefix(wantCount).enumerated() {
+            people[idx].picnicID = spot.id
+            people[idx].seatX = cx + (n == 0 ? -5.5 : 5.5)
+            people[idx].isSitting = false
+        }
+        picnicCooldown = CGFloat.random(in: 10...18)
+    }
+
+    private func updateLeafPiles(dt: CGFloat, weather: WeatherType) {
+        let autumn = weather == .autumn
+        for i in stride(from: leafPiles.count - 1, through: 0, by: -1) {
+            var pile = leafPiles[i]
+            pile.glowPhase += dt * 5.0
+
+            if !autumn {
+                pile.isBurning = false
+                pile.amount -= dt * 0.12
+                if pile.amount <= 0.02 {
+                    leafPiles.remove(at: i)
+                    continue
+                }
+            } else if pile.isBurning {
+                pile.burnTimer -= dt
+                pile.amount = max(0.5, pile.amount - dt * 0.012)
+                pile.smokeTimer -= dt
+                if pile.smokeTimer <= 0 {
+                    pile.smokeTimer = CGFloat.random(in: 0.5...0.85)
+                    if smoke.count < 160 {
+                        smoke.append(SmokePuff(
+                            x: pile.x + CGFloat.random(in: -1.5...1.5),
+                            y: 4.5 * pile.amount + 3,
+                            vy: CGFloat.random(in: 7...10),
+                            age: 0,
+                            life: CGFloat.random(in: 3.2...4.6),
+                            radius: 1.6,
+                            peak: 0.26,
+                            seed: CGFloat.random(in: 0...(2 * .pi))
+                        ))
+                    }
+                }
+                if pile.burnTimer <= 0 { pile.isBurning = false }
+            } else if pile.amount >= 0.85
+                        && !people.contains(where: { $0.sweepPileID == pile.id })   // 掃いている最中は燃やさない
+                        && CGFloat.random(in: 0...1) < dt * 0.12 {
+                pile.isBurning = true
+                pile.burnTimer = CGFloat.random(in: 14...22)
+            }
+            leafPiles[i] = pile
+        }
+    }
+
+    private func updateRooftopLife(dt: CGFloat, settings: WeatherSettingsSnapshot) {
+        let weather = settings.weather
+        let mode = resolvedMode(settings.townTimeMode)
+
+        // 煙の量: 雪・夜・夕方で増える。昼の晴れは控えめ
+        var rate: CGFloat
+        switch weather {
+        case .snow: rate = 3.2
+        case .blizzard: rate = 4.0
+        case .rain, .thunderstorm: rate = 1.5
+        default: rate = 0.35
+        }
+        if mode == .night { rate = max(rate, 2.6) }
+        else if mode == .evening { rate = max(rate, 2.0) }
+        let peak: CGFloat = rate > 1.0 ? 0.34 : 0.2
+
+        let hungTarget: CGFloat = (weather.isRainy || weather.isSnowy) ? 0 : 1
+
+        for i in 0..<buildings.count {
+            if buildings[i].hasChimney {
+                buildings[i].smokeTimer -= dt
+                if buildings[i].smokeTimer <= 0 && smoke.count < 160 {
+                    let b = buildings[i]
+                    let topY = buildingRoofY(b, at: b.x + b.chimneyOffset) + 7.5
+                    smoke.append(SmokePuff(
+                        x: b.x + b.chimneyOffset + CGFloat.random(in: -0.6...0.6),
+                        y: topY,
+                        vy: CGFloat.random(in: 7...11),
+                        age: 0,
+                        life: CGFloat.random(in: 3.6...5.6),
+                        radius: 1.7,
+                        peak: peak,
+                        seed: CGFloat.random(in: 0...(2 * .pi))
+                    ))
+                    buildings[i].smokeTimer = CGFloat.random(in: 0.75...1.25) / (rate * buildings[i].smokeFactor)
+                }
+            }
+            if buildings[i].hasClothesline {
+                let cur = buildings[i].laundryAmount
+                if hungTarget < cur {
+                    // 雨・雪になったら慌てて素早く取り込む
+                    buildings[i].laundryAmount = max(0, cur - dt * 1.8)
+                } else if hungTarget > cur {
+                    // 止んだらゆっくり干し直す
+                    buildings[i].laundryAmount = min(1, cur + dt * 0.45)
+                }
+            }
+        }
+
+        // 煙の更新(風向きに合わせて横へ流れ、薄く消える)
+        for k in stride(from: smoke.count - 1, through: 0, by: -1) {
+            var sp = smoke[k]
+            sp.age += dt
+            if sp.age >= sp.life {
+                smoke.remove(at: k)
+                continue
+            }
+            let t = sp.age / sp.life
+            sp.vy = max(2.5, sp.vy - dt * 1.4)
+            sp.y += sp.vy * dt
+            sp.x += (windNow * 20 * (0.25 + t) + sin(sp.age * 1.8 + sp.seed) * 2.6) * dt
+            sp.radius = 1.7 + t * 3.6
+            smoke[k] = sp
         }
     }
 
     // MARK: - Procedural Town Generation
 
     private func generateTown(width: CGFloat) {
+        staticVersion += 1
         buildings.removeAll()
         lamps.removeAll()
         trees.removeAll()
@@ -466,6 +1031,11 @@ final class MiniTownEngine {
         cats.removeAll()
         snowmen.removeAll()
         cars.removeAll()
+        stops.removeAll()
+        smoke.removeAll()
+        leafPiles.removeAll()
+        picnics.removeAll()
+        tram = TownTram(x: -120, direction: 1, speed: 52, length: 68, height: 18, active: false, cooldown: 5.0)
 
         // Background skyline layer (softer, slightly taller silhouettes)
         var x: CGFloat = -10
@@ -512,6 +1082,29 @@ final class MiniTownEngine {
             }
         }
 
+        // 煙突(三角屋根の一部)と物干し(平屋根の一部)
+        let laundryHues: [CGFloat] = [0.02, 0.09, 0.14, 0.33, 0.56, 0.62, 0.88, 0.96]
+        for i in buildings.indices where buildings[i].depthLayer == 1 {
+            let b = buildings[i]
+            if b.roofStyle == .gabled && b.width >= 40 && CGFloat.random(in: 0...1) < 0.6 {
+                let side: CGFloat = Bool.random() ? 1 : -1
+                buildings[i].hasChimney = true
+                buildings[i].chimneyOffset = b.width * (0.5 + side * CGFloat.random(in: 0.2...0.3))
+                buildings[i].smokeFactor = CGFloat.random(in: 0.6...1.2)
+                buildings[i].smokeTimer = CGFloat.random(in: 0...2)
+            } else if b.roofStyle == .flat && b.width >= 44 && CGFloat.random(in: 0...1) < 0.7 {
+                buildings[i].hasClothesline = true
+                buildings[i].laundryHues = (0..<4).map { _ in laundryHues.randomElement() ?? 0.02 }
+                buildings[i].laundrySeed = CGFloat.random(in: 0...(2 * .pi))
+            }
+        }
+
+        // 路面電車の電停(1〜2か所)
+        if width > 520 {
+            stops.append(TramStop(x: width * 0.32))
+            if width > 900 { stops.append(TramStop(x: width * 0.72)) }
+        }
+
         // Street lamps spaced nicely along the sidewalk
         var lx: CGFloat = CGFloat.random(in: 60...110)
         while lx < width - 50 {
@@ -521,11 +1114,14 @@ final class MiniTownEngine {
 
         // Mini pedestrians
         let personCount = max(5, min(14, Int(width / 165)))
+        let dogOwnerIndices = Set((0..<personCount).shuffled().prefix(personCount >= 8 ? 2 : 1))
         let umbrellaHues: [CGFloat] = [0.02, 0.09, 0.14, 0.56, 0.62, 0.88, 0.96]
-        for _ in 0..<personCount {
-            people.append(TownPerson(
-                x: CGFloat.random(in: 0...width),
-                direction: Bool.random() ? 1 : -1,
+        for idx in 0..<personCount {
+            let dir: CGFloat = Bool.random() ? 1 : -1
+            let px = CGFloat.random(in: 0...width)
+            var person = TownPerson(
+                x: px,
+                direction: dir,
                 baseSpeed: CGFloat.random(in: 18...32),
                 walkPhase: CGFloat.random(in: 0...(2 * .pi)),
                 height: CGFloat.random(in: 14.5...18.0),
@@ -534,7 +1130,14 @@ final class MiniTownEngine {
                 umbrellaTilt: 0,
                 startledTimer: 0,
                 pauseTimer: 0
-            ))
+            )
+            if dogOwnerIndices.contains(idx) {
+                person.hasDog = true
+                person.dogX = px + dir * 12
+                person.dogCoat = Int.random(in: 0...2)
+                person.dogPhase = CGFloat.random(in: 0...(2 * .pi))
+            }
+            people.append(person)
         }
 
         // Miniature cars along the bottom road
@@ -635,19 +1238,7 @@ final class MiniTownEngine {
     }
 
     private func resolveLighting(mode: TownTimeMode, weather: WeatherType) -> TownLighting {
-        let resolved: TownTimeMode
-        if mode == .auto {
-            let hour = Calendar.current.component(.hour, from: Date())
-            if hour >= 7 && hour < 16 {
-                resolved = .day
-            } else if hour >= 16 && hour < 19 {
-                resolved = .evening
-            } else {
-                resolved = .night
-            }
-        } else {
-            resolved = mode
-        }
+        let resolved = resolvedMode(mode)
 
         // Stormy weather turns on headlights/lamps slightly even in daytime
         let stormBoost: CGFloat = (weather == .thunderstorm || weather == .blizzard || weather == .fireflies || weather == .meteor) ? 0.35 : 0.0
@@ -691,18 +1282,60 @@ final class MiniTownEngine {
 
         ctx.saveGState()
 
-        // 1. Background buildings
-        for b in buildings where b.depthLayer == 0 {
-            drawBuilding(b, in: ctx, alpha: alpha * 0.62, lighting: lighting)
+        // 1〜4. 建物・煙突・木・街灯(静的レイヤー。変化があったときだけ再生成)
+        var hasher = Hasher()
+        hasher.combine(staticVersion)
+        hasher.combine(Int(alpha * 100))
+        hasher.combine(Int(size.width))
+        for v in [lighting.buildingTintR, lighting.buildingTintG, lighting.buildingTintB,
+                  lighting.windowLightAlpha, lighting.lampGlowAlpha] {
+            hasher.combine(Int(v * 100))
+        }
+        for b in buildings { hasher.combine(Int(b.snowDepth * 4)) }
+        for t in trees { hasher.combine(Int(t.snowDepth * 4)) }
+        let key = hasher.finalize()
+
+        if staticImage == nil || key != staticKey {
+            staticKey = key
+            // CGLayer は描画命令を再生してしまうので、ビットマップに焼いて貼るだけにする
+            let scale = max(1, ctx.convertToDeviceSpace(CGSize(width: 1, height: 1)).width)
+            let pxW = Int(size.width * scale)
+            let pxH = Int(150 * scale)
+            if let lctx = CGContext(
+                data: nil, width: pxW, height: pxH, bitsPerComponent: 8, bytesPerRow: 0,
+                space: CGColorSpace(name: CGColorSpace.sRGB) ?? CGColorSpaceCreateDeviceRGB(),
+                bitmapInfo: CGImageAlphaInfo.premultipliedFirst.rawValue
+            ) {
+                lctx.scaleBy(x: scale, y: scale)
+                for b in buildings where b.depthLayer == 0 {
+                    drawBuilding(b, in: lctx, alpha: alpha * 0.62, lighting: lighting)
+                }
+                for b in buildings where b.depthLayer == 1 {
+                    drawBuilding(b, in: lctx, alpha: alpha * 0.86, lighting: lighting)
+                    if b.hasChimney { drawChimney(b, in: lctx, alpha: alpha * 0.86, lighting: lighting) }
+                }
+                for tree in trees {
+                    drawTree(tree, in: lctx, alpha: alpha * 0.85)
+                }
+                for lamp in lamps {
+                    drawStreetLamp(lamp, in: lctx, alpha: alpha, glowStrength: lighting.lampGlowAlpha)
+                }
+                staticImage = lctx.makeImage()
+            }
+        }
+        if let img = staticImage {
+            ctx.draw(img, in: CGRect(x: 0, y: 0, width: size.width, height: 150))
         }
 
-        // 2. Foreground buildings
-        for b in buildings where b.depthLayer == 1 {
-            drawBuilding(b, in: ctx, alpha: alpha * 0.86, lighting: lighting)
+        // 2.2. 物干し・煙
+        for b in buildings where b.depthLayer == 1 && b.hasClothesline {
+            drawClothesline(b, in: ctx, alpha: alpha * 0.86)
         }
+        drawSmoke(in: ctx, alpha: alpha)
+        ctx.setAlpha(1)
 
         // 2.5. Rooftop cats
-        for cat in cats {
+        for cat in cats where catsVisible {
             if buildings.indices.contains(cat.buildingIndex) {
                 let b = buildings[cat.buildingIndex]
                 let y = buildingRoofY(b, at: cat.x) + b.snowDepth * 0.4
@@ -710,14 +1343,17 @@ final class MiniTownEngine {
             }
         }
 
-        // 3. Trees
-        for tree in trees {
-            drawTree(tree, in: ctx, alpha: alpha * 0.85)
+        // 3.5. お花見のレジャーシートと落ち葉の山
+        for spot in picnics {
+            drawPicnicSheet(spot, in: ctx, alpha: alpha)
+        }
+        for pile in leafPiles {
+            drawLeafPile(pile, in: ctx, alpha: alpha)
         }
 
-        // 4. Street lamps & warm glow
-        for lamp in lamps {
-            drawStreetLamp(lamp, in: ctx, alpha: alpha, glowStrength: lighting.lampGlowAlpha)
+        // 4.5. 路面電車の電停
+        for stop in stops {
+            drawTramStop(stop, in: ctx, alpha: alpha, lighting: lighting)
         }
 
         // 5. Occasional tram
@@ -737,9 +1373,18 @@ final class MiniTownEngine {
         }
 
         // 7. Walking people (with mouse-umbrella heart reactions)
-        for person in people {
+        for person in people where !person.isRiding && person.fade > 0.01 {
             let groundY = min(14, groundSnowHeight(person.x) * 0.65)
-            drawPerson(person, groundY: groundY, in: ctx, alpha: alpha, weather: weather)
+            let personAlpha = alpha * person.fade
+            if person.hasDog && dogsVisible {
+                let dogGround = min(14, groundSnowHeight(person.dogX) * 0.65)
+                drawDog(person, groundY: dogGround, in: ctx, alpha: personAlpha, weather: weather)
+            }
+            drawPerson(person, groundY: groundY, in: ctx, alpha: personAlpha, weather: weather)
+            if person.hasDog && dogsVisible {
+                let dogGround = min(14, groundSnowHeight(person.dogX) * 0.65)
+                drawLeash(person, personGroundY: groundY, dogGroundY: dogGround, in: ctx, alpha: personAlpha)
+            }
         }
 
         ctx.restoreGState()
@@ -1028,6 +1673,16 @@ final class MiniTownEngine {
             ctx.fill(CGRect(x: wx, y: baseY + h * 0.44, width: winW, height: winH))
         }
 
+        // 乗降ドア(停車中は温かい光がもれる)
+        for dx in [CGFloat(-14), 14] {
+            ctx.setFillColor(NSColor(calibratedRed: 0.20, green: 0.32, blue: 0.30, alpha: alpha * 0.9).cgColor)
+            ctx.fill(CGRect(x: tram.x + dx - 2.2, y: baseY, width: 4.4, height: h * 0.78))
+            if tram.isDwelling {
+                ctx.setFillColor(NSColor(calibratedRed: 1.0, green: 0.88, blue: 0.58, alpha: alpha * 0.55).cgColor)
+                ctx.fill(CGRect(x: tram.x + dx - 1.6, y: baseY + 0.4, width: 3.2, height: h * 0.74))
+            }
+        }
+
         // Small pantograph on roof
         ctx.setStrokeColor(NSColor(calibratedWhite: 0.7, alpha: alpha * 0.75).cgColor)
         ctx.setLineWidth(1.1)
@@ -1051,8 +1706,20 @@ final class MiniTownEngine {
         let baseX = p.x
         let baseY = groundY
         let h = p.height
-        let stride = (p.pauseTimer > 0 || p.isShoveling || p.buildingSnowmanID != nil) ? 0 : sin(p.walkPhase) * 3.2
-        let bob = (p.pauseTimer > 0 || p.isShoveling) ? 0 : abs(cos(p.walkPhase)) * 1.1
+        let still = p.standing || p.pauseTimer > 0 || p.isShoveling || p.buildingSnowmanID != nil
+        let stride = still ? 0 : sin(p.walkPhase) * 3.2
+        let bob = (p.standing || p.pauseTimer > 0 || p.isShoveling) ? 0 : abs(cos(p.walkPhase)) * 1.1
+        let sit = p.sitBlend
+
+        // 立ち話: 話し手は身振り、聞き手はうなずく。別れ際に小さくお辞儀(文字・記号は出さない)
+        let chatting = p.chatPartnerID != nil
+        let talkTurn = sin(p.chatPhase * 0.85 + p.chatRole * .pi)
+        let speakW: CGFloat = chatting ? max(0, min(1, talkTurn * 2.0 + 0.5)) : 0
+        let nod: CGFloat = chatting
+            ? (1 - speakW) * max(0, sin(p.chatPhase * 4.6)) + speakW * 0.25 * max(0, sin(p.chatPhase * 3.1))
+            : 0
+        let bowT: CGFloat = (chatting && p.chatTimer < 0.9) ? sin(.pi * (1 - max(0, p.chatTimer) / 0.9)) : 0
+        let gesture: CGFloat = chatting ? speakW * (1 - bowT) * (0.5 + 0.5 * sin(p.chatPhase * 5.4)) : 0
 
         ctx.saveGState()
         ctx.setLineCap(.round)
@@ -1060,20 +1727,25 @@ final class MiniTownEngine {
 
         // Slight lean forward in snow/blizzard or when shoveling
         let shovelLean: CGFloat = p.isShoveling ? p.direction * (1.8 + cos(p.shovelPhase) * 1.4) : 0
-        let leanX: CGFloat = p.isShoveling ? shovelLean : (weather.isSnowy ? p.direction * 1.6 : 0)
+        var leanX: CGFloat = p.isShoveling ? shovelLean : (weather.isSnowy ? p.direction * 1.6 : 0)
+        if p.isSweeping { leanX = p.direction * (1.3 + sin(p.sweepPhase) * 1.0) }
+        leanX += p.direction * (nod * 0.9 + bowT * 2.4)
+        if still && !chatting && !p.isShoveling { leanX += sin(p.idlePhase) * 0.3 }
+        leanX += sit * sin(p.idlePhase) * 0.5
 
-        let hipY = baseY + h * 0.40 + bob
-        let shoulderY = baseY + h * 0.76 + bob
-        let headY = baseY + h * 0.90 + bob
+        let hipY = baseY + h * 0.40 * (1 - 0.55 * sit) + bob
+        let shoulderY = baseY + h * (0.76 - 0.20 * sit) + bob - bowT * 0.8
+        let headY = baseY + h * (0.90 - 0.22 * sit) + bob - nod * 0.9 - bowT * 1.6
 
         // Legs
         ctx.setStrokeColor(NSColor(calibratedWhite: 0.12, alpha: alpha * 0.92).cgColor)
         ctx.setLineWidth(1.6)
         ctx.beginPath()
+        let spread = stride * (1 - sit)
         ctx.move(to: CGPoint(x: baseX, y: hipY))
-        ctx.addLine(to: CGPoint(x: baseX - stride, y: baseY))
+        ctx.addLine(to: CGPoint(x: baseX - spread + p.direction * 5.0 * sit, y: baseY + 0.9 * sit))
         ctx.move(to: CGPoint(x: baseX, y: hipY))
-        ctx.addLine(to: CGPoint(x: baseX + stride, y: baseY))
+        ctx.addLine(to: CGPoint(x: baseX + spread + p.direction * 6.0 * sit, y: baseY + 1.5 * sit))
         ctx.strokePath()
 
         // Coat / Torso (small tapered silhouette)
@@ -1091,6 +1763,38 @@ final class MiniTownEngine {
         let headR: CGFloat = 2.5
         ctx.setFillColor(NSColor(calibratedWhite: 0.16, alpha: alpha * 0.95).cgColor)
         ctx.fillEllipse(in: CGRect(x: baseX + leanX - headR, y: headY - headR, width: headR * 2, height: headR * 2))
+
+        // 立ち話の身振り手振り(腕を軽く動かす)
+        if gesture > 0.04 {
+            let coatColor = NSColor(calibratedRed: 0.14, green: 0.16, blue: 0.22, alpha: alpha * 0.94)
+            ctx.setStrokeColor(coatColor.cgColor)
+            ctx.setLineWidth(1.2)
+            ctx.beginPath()
+            ctx.move(to: CGPoint(x: baseX + leanX + p.direction * 1.8, y: shoulderY - 1.0))
+            ctx.addLine(to: CGPoint(x: baseX + leanX + p.direction * 3.4, y: shoulderY - 3.0))
+            ctx.addLine(to: CGPoint(x: baseX + leanX + p.direction * (4.2 + gesture * 2.2), y: shoulderY - 1.0 + gesture * 3.8))
+            ctx.strokePath()
+        }
+
+        // 落ち葉掃きのホウキ
+        if p.isSweeping {
+            let tipX = baseX + p.direction * (6.5 + sin(p.sweepPhase) * 3.0)
+            ctx.setStrokeColor(NSColor(calibratedRed: 0.72, green: 0.56, blue: 0.36, alpha: alpha * 0.95).cgColor)
+            ctx.setLineWidth(1.2)
+            ctx.beginPath()
+            ctx.move(to: CGPoint(x: baseX + leanX + p.direction * 2.2, y: shoulderY - 2.0))
+            ctx.addLine(to: CGPoint(x: tipX, y: baseY + 1.8))
+            ctx.strokePath()
+
+            ctx.setStrokeColor(NSColor(calibratedRed: 0.80, green: 0.66, blue: 0.34, alpha: alpha * 0.92).cgColor)
+            ctx.setLineWidth(0.9)
+            ctx.beginPath()
+            for k in [CGFloat(-1.4), 0.2, 1.8] {
+                ctx.move(to: CGPoint(x: tipX, y: baseY + 1.9))
+                ctx.addLine(to: CGPoint(x: tipX + p.direction * k, y: baseY + 0.1))
+            }
+            ctx.strokePath()
+        }
 
         // Snow shovel animation when shoveling snow!
         if p.isShoveling {
@@ -1376,6 +2080,340 @@ final class MiniTownEngine {
             }
         }
 
+        ctx.restoreGState()
+    }
+
+    // MARK: - 暮らしの描画
+
+    /// 煙の丸い粒。グラデーションを毎回 GPU に描かせず、焼いた画像を貼る
+    private static let smokeSprite: CGImage? = {
+        let px = 64
+        guard let c = CGContext(
+            data: nil, width: px, height: px, bitsPerComponent: 8, bytesPerRow: 0,
+            space: CGColorSpace(name: CGColorSpace.sRGB) ?? CGColorSpaceCreateDeviceRGB(),
+            bitmapInfo: CGImageAlphaInfo.premultipliedFirst.rawValue
+        ) else { return nil }
+        let col = { (a: CGFloat) in CGColor(red: 0.86, green: 0.87, blue: 0.92, alpha: a) }
+        guard let g = CGGradient(
+            colorsSpace: CGColorSpaceCreateDeviceRGB(),
+            colors: [col(0.9), col(0.45), col(0.0)] as CFArray,
+            locations: [0.0, 0.5, 1.0]
+        ) else { return nil }
+        let ctr = CGPoint(x: px / 2, y: px / 2)
+        c.drawRadialGradient(g, startCenter: ctr, startRadius: 0, endCenter: ctr, endRadius: CGFloat(px) / 2, options: [])
+        return c.makeImage()
+    }()
+
+    private func drawChimney(_ b: TownBuilding, in ctx: CGContext, alpha: CGFloat, lighting: TownLighting) {
+        let cx = b.x + b.chimneyOffset
+        let rY = buildingRoofY(b, at: cx)
+        let shadeFactor = 0.7 + b.shade * 2.5
+        ctx.setFillColor(NSColor(
+            calibratedRed: min(0.5, lighting.buildingTintR * shadeFactor * 0.85),
+            green: min(0.52, lighting.buildingTintG * shadeFactor * 0.85),
+            blue: min(0.6, lighting.buildingTintB * shadeFactor * 0.85),
+            alpha: alpha
+        ).cgColor)
+        ctx.fill(CGRect(x: cx - 2.5, y: rY - 1, width: 5, height: 8.5))
+        ctx.fill(CGRect(x: cx - 3.1, y: rY + 6.4, width: 6.2, height: 1.4))
+
+        // 暖炉の温もり: 夕方・夜はほのかな明かりが漏れる
+        let warm = lighting.windowLightAlpha * 0.16
+        if warm > 0.03, let grad = CGGradient(
+            colorsSpace: CGColorSpaceCreateDeviceRGB(),
+            colors: [
+                NSColor(calibratedRed: 1.0, green: 0.78, blue: 0.45, alpha: warm * alpha).cgColor,
+                NSColor(calibratedRed: 1.0, green: 0.74, blue: 0.40, alpha: 0).cgColor
+            ] as CFArray,
+            locations: [0, 1]
+        ) {
+            let c = CGPoint(x: cx, y: rY + 7.5)
+            ctx.drawRadialGradient(grad, startCenter: c, startRadius: 0, endCenter: c, endRadius: 8, options: [])
+        }
+
+        if b.snowDepth > 0.3 {
+            ctx.setFillColor(NSColor(calibratedRed: 0.94, green: 0.97, blue: 1.0, alpha: alpha * 0.92).cgColor)
+            ctx.fillEllipse(in: CGRect(x: cx - 3.2, y: rY + 7.4, width: 6.4, height: min(2.6, b.snowDepth * 0.5)))
+        }
+    }
+
+    private func drawSmoke(in ctx: CGContext, alpha: CGFloat) {
+        guard !smoke.isEmpty, let sprite = MiniTownEngine.smokeSprite else { return }
+        for sp in smoke {
+            let t = sp.age / sp.life
+            let fadeIn = min(1, sp.age / 0.6)
+            let a = sp.peak * alpha * fadeIn * pow(1 - t, 1.4)
+            guard a > 0.004 else { continue }
+            ctx.setAlpha(a)
+            ctx.draw(sprite, in: CGRect(x: sp.x - sp.radius, y: sp.y - sp.radius, width: sp.radius * 2, height: sp.radius * 2))
+        }
+    }
+
+    private func drawClothesline(_ b: TownBuilding, in ctx: CGContext, alpha: CGFloat) {
+        let x0 = b.x + 6
+        let x1 = b.x + b.width - 6
+        let lineY = b.height + 6.2
+
+        ctx.saveGState()
+        ctx.setLineCap(.round)
+        ctx.setLineJoin(.round)
+
+        // 物干し竿(支柱 + 竿)
+        ctx.setStrokeColor(NSColor(calibratedRed: 0.16, green: 0.17, blue: 0.23, alpha: alpha * 0.85).cgColor)
+        ctx.setLineWidth(1.0)
+        ctx.beginPath()
+        ctx.move(to: CGPoint(x: x0, y: b.height))
+        ctx.addLine(to: CGPoint(x: x0, y: lineY + 0.6))
+        ctx.move(to: CGPoint(x: x1, y: b.height))
+        ctx.addLine(to: CGPoint(x: x1, y: lineY + 0.6))
+        ctx.strokePath()
+        ctx.setStrokeColor(NSColor(calibratedRed: 0.38, green: 0.40, blue: 0.48, alpha: alpha * 0.6).cgColor)
+        ctx.setLineWidth(0.8)
+        ctx.beginPath()
+        ctx.move(to: CGPoint(x: x0, y: lineY + 0.6))
+        ctx.addLine(to: CGPoint(x: x1, y: lineY + 0.6))
+        ctx.strokePath()
+
+        // 洗濯物(取り込み中は順に小さくなって屋根の端へ滑り消える)
+        let n = min(b.laundryHues.count, max(3, Int((x1 - x0) / 9)))
+        let mid = b.x + b.width * 0.5
+        let span = (x1 - x0) / CGFloat(max(1, n))
+        let sats: [CGFloat] = [0.62, 0.70, 0.56, 0.74]
+        let bris: [CGFloat] = [0.88, 0.85, 0.91, 0.87]
+        for i in 0..<n {
+            let c = 0.5 * CGFloat(n - 1 - i) / CGFloat(max(1, n - 1))
+            let v = max(0, min(1, (b.laundryAmount - c) / 0.5))
+            guard v > 0.02 else { continue }
+
+            let cx = x0 + (CGFloat(i) + 0.5) * span
+            let w = 4.0 * (0.4 + 0.6 * v)
+            let hgt = 5.0 * (0.4 + 0.6 * v)
+            let slide = (1 - v) * (cx < mid ? -7.0 : 7.0)
+            let lift = (1 - v) * 3.0
+            let rushing = v < 0.98
+            let jitter = rushing ? sin(clock * 38 + CGFloat(i) * 2.0) * 0.7 * (1 - v) : 0
+            let gust = sin(clock * 7.0 + b.laundrySeed + CGFloat(i)) * abs(windNow) * 0.8
+            let sway = sin(clock * 2.3 + b.laundrySeed + CGFloat(i) * 1.3) * 0.9 + windNow * 3.2 + gust + jitter
+            let topY = lineY + 0.4 + lift
+            let px = cx + slide
+
+            let path = CGMutablePath()
+            path.move(to: CGPoint(x: px - w * 0.5, y: topY))
+            path.addLine(to: CGPoint(x: px + w * 0.5, y: topY))
+            path.addLine(to: CGPoint(x: px + w * 0.5 + sway, y: topY - hgt))
+            path.addLine(to: CGPoint(x: px - w * 0.5 + sway * 0.9, y: topY - hgt + sin(clock * 3.1 + CGFloat(i)) * 0.3))
+            path.closeSubpath()
+            ctx.addPath(path)
+            ctx.setFillColor(NSColor(
+                calibratedHue: b.laundryHues[i],
+                saturation: sats[i % 4],
+                brightness: bris[i % 4],
+                alpha: alpha * 0.9 * min(1, v * 2)
+            ).cgColor)
+            ctx.fillPath()
+        }
+        ctx.restoreGState()
+    }
+
+    private func drawTramStop(_ stop: TramStop, in ctx: CGContext, alpha: CGFloat, lighting: TownLighting) {
+        let x = stop.x
+        let ink = NSColor(calibratedRed: 0.15, green: 0.17, blue: 0.24, alpha: alpha * 0.85)
+        ctx.saveGState()
+        ctx.setLineCap(.round)
+        ctx.setLineJoin(.round)
+
+        // 屋根の下のほのかな明かり
+        if lighting.windowLightAlpha > 0.3, let grad = CGGradient(
+            colorsSpace: CGColorSpaceCreateDeviceRGB(),
+            colors: [
+                NSColor(calibratedRed: 1.0, green: 0.86, blue: 0.56, alpha: 0.22 * alpha * lighting.windowLightAlpha).cgColor,
+                NSColor(calibratedRed: 1.0, green: 0.84, blue: 0.50, alpha: 0).cgColor
+            ] as CFArray,
+            locations: [0, 1]
+        ) {
+            let c = CGPoint(x: x, y: 17)
+            ctx.drawRadialGradient(grad, startCenter: c, startRadius: 0, endCenter: c, endRadius: 17, options: [])
+        }
+
+        // 支柱 + 屋根(幅 26 × 高さ 22)
+        ctx.setStrokeColor(ink.cgColor)
+        ctx.setLineWidth(1.0)
+        ctx.beginPath()
+        ctx.move(to: CGPoint(x: x - 11, y: 0))
+        ctx.addLine(to: CGPoint(x: x - 11, y: 21))
+        ctx.move(to: CGPoint(x: x + 11, y: 0))
+        ctx.addLine(to: CGPoint(x: x + 11, y: 21))
+        ctx.strokePath()
+        ctx.setFillColor(ink.cgColor)
+        ctx.addPath(CGPath(roundedRect: CGRect(x: x - 13, y: 20.6, width: 26, height: 1.8), cornerWidth: 0.9, cornerHeight: 0.9, transform: nil))
+        ctx.fillPath()
+
+        // ベンチ
+        ctx.setFillColor(NSColor(calibratedRed: 0.30, green: 0.24, blue: 0.20, alpha: alpha * 0.85).cgColor)
+        ctx.fill(CGRect(x: x - 7, y: 5.0, width: 14, height: 1.2))
+        ctx.setStrokeColor(ink.cgColor)
+        ctx.setLineWidth(0.8)
+        ctx.beginPath()
+        ctx.move(to: CGPoint(x: x - 6, y: 5))
+        ctx.addLine(to: CGPoint(x: x - 6, y: 0))
+        ctx.move(to: CGPoint(x: x + 6, y: 5))
+        ctx.addLine(to: CGPoint(x: x + 6, y: 0))
+        ctx.strokePath()
+
+        // 標識ポール
+        ctx.setLineWidth(1.0)
+        ctx.beginPath()
+        ctx.move(to: CGPoint(x: x + 17, y: 0))
+        ctx.addLine(to: CGPoint(x: x + 17, y: 16))
+        ctx.strokePath()
+        ctx.setFillColor(NSColor(calibratedRed: 0.22, green: 0.40, blue: 0.36, alpha: alpha * 0.92).cgColor)
+        ctx.fillEllipse(in: CGRect(x: x + 14.6, y: 15.2, width: 4.8, height: 4.8))
+        ctx.setFillColor(NSColor(calibratedRed: 0.96, green: 0.94, blue: 0.86, alpha: alpha * 0.8).cgColor)
+        ctx.fillEllipse(in: CGRect(x: x + 16.0, y: 16.6, width: 2.0, height: 2.0))
+
+        ctx.restoreGState()
+    }
+
+    private func drawDog(_ p: TownPerson, groundY: CGFloat, in ctx: CGContext, alpha: CGFloat, weather: WeatherType) {
+        let coats: [NSColor] = [
+            NSColor(calibratedRed: 0.22, green: 0.17, blue: 0.15, alpha: alpha * 0.95),
+            NSColor(calibratedRed: 0.70, green: 0.58, blue: 0.42, alpha: alpha * 0.95),
+            NSColor(calibratedRed: 0.34, green: 0.36, blue: 0.43, alpha: alpha * 0.95)
+        ]
+        let coat = coats[p.dogCoat % coats.count]
+        let chatting = p.chatPartnerID != nil
+        let snowy = weather.isSnowy
+
+        var hop: CGFloat = 0
+        if chatting {
+            hop = pow(max(0, sin(p.dogHop)), 4) * 3.0
+        } else if snowy && !p.standing {
+            hop = abs(sin(p.dogHop)) * 3.0
+        }
+
+        ctx.saveGState()
+        ctx.translateBy(x: p.dogX, y: groundY + hop)
+        ctx.scaleBy(x: p.direction, y: 1)
+        ctx.setLineCap(.round)
+        ctx.setLineJoin(.round)
+        ctx.setFillColor(coat.cgColor)
+        ctx.setStrokeColor(coat.cgColor)
+
+        // 脚(前後を逆位相で)
+        let swing = p.standing ? 0 : sin(p.dogPhase) * 1.6
+        ctx.setLineWidth(1.0)
+        ctx.beginPath()
+        ctx.move(to: CGPoint(x: 1.6, y: 2.4))
+        ctx.addLine(to: CGPoint(x: 1.6 + swing, y: 0))
+        ctx.move(to: CGPoint(x: 0.4, y: 2.4))
+        ctx.addLine(to: CGPoint(x: 0.4 - swing, y: 0))
+        ctx.move(to: CGPoint(x: -2.4, y: 2.4))
+        ctx.addLine(to: CGPoint(x: -2.4 - swing, y: 0))
+        ctx.move(to: CGPoint(x: -3.2, y: 2.4))
+        ctx.addLine(to: CGPoint(x: -3.2 + swing, y: 0))
+        ctx.strokePath()
+
+        // しっぽ(ブンブン)
+        let wag = sin(p.dogTail) * (chatting ? 2.4 : 1.4)
+        ctx.setLineWidth(1.1)
+        ctx.beginPath()
+        ctx.move(to: CGPoint(x: -3.4, y: 4.4))
+        ctx.addQuadCurve(to: CGPoint(x: -5.4, y: 6.2 + wag * 0.5), control: CGPoint(x: -5.0, y: 4.6 + wag * 0.3))
+        ctx.strokePath()
+
+        // 胴・頭・耳
+        ctx.fillEllipse(in: CGRect(x: -3.7, y: 2.0, width: 6.2, height: 3.4))
+        ctx.fillEllipse(in: CGRect(x: 1.7, y: 3.2, width: 3.6, height: 3.2))
+        let ear = CGMutablePath()
+        ear.move(to: CGPoint(x: 2.3, y: 5.9))
+        ear.addLine(to: CGPoint(x: 2.1, y: 7.6))
+        ear.addLine(to: CGPoint(x: 3.5, y: 6.2))
+        ear.closeSubpath()
+        ctx.addPath(ear)
+        ctx.fillPath()
+
+        ctx.restoreGState()
+    }
+
+    private func drawLeash(_ p: TownPerson, personGroundY: CGFloat, dogGroundY: CGFloat, in ctx: CGContext, alpha: CGFloat) {
+        let hand = CGPoint(x: p.x + p.direction * 2.6, y: personGroundY + p.height * 0.50)
+        let collar = CGPoint(x: p.dogX - p.direction * 1.0, y: dogGroundY + 4.6)
+        let mid = CGPoint(x: (hand.x + collar.x) * 0.5, y: min(hand.y, collar.y) - 1.8)
+        ctx.saveGState()
+        ctx.setLineCap(.round)
+        ctx.setStrokeColor(NSColor(calibratedRed: 0.78, green: 0.62, blue: 0.40, alpha: alpha * 0.7).cgColor)
+        ctx.setLineWidth(0.6)
+        ctx.beginPath()
+        ctx.move(to: hand)
+        ctx.addQuadCurve(to: collar, control: mid)
+        ctx.strokePath()
+        ctx.restoreGState()
+    }
+
+    private func drawPicnicSheet(_ spot: PicnicSpot, in ctx: CGContext, alpha: CGFloat) {
+        let a = spot.amount
+        guard a > 0.02 else { return }
+        let w = 22 * a
+        ctx.saveGState()
+        ctx.setFillColor(NSColor(calibratedHue: spot.hue, saturation: 0.5, brightness: 0.9, alpha: alpha * 0.88 * min(1, a * 1.6)).cgColor)
+        ctx.addPath(CGPath(roundedRect: CGRect(x: spot.x - w * 0.5, y: 0, width: w, height: 1.9), cornerWidth: 0.9, cornerHeight: 0.9, transform: nil))
+        ctx.fillPath()
+        ctx.setStrokeColor(NSColor(calibratedWhite: 1.0, alpha: alpha * 0.35 * a).cgColor)
+        ctx.setLineWidth(0.5)
+        ctx.beginPath()
+        ctx.move(to: CGPoint(x: spot.x - w * 0.5 + 1, y: 1.0))
+        ctx.addLine(to: CGPoint(x: spot.x + w * 0.5 - 1, y: 1.0))
+        ctx.strokePath()
+
+        // ちいさなお弁当かご
+        if a > 0.85 {
+            ctx.setFillColor(NSColor(calibratedRed: 0.62, green: 0.46, blue: 0.30, alpha: alpha * 0.9).cgColor)
+            ctx.addPath(CGPath(roundedRect: CGRect(x: spot.x - 1.8, y: 1.7, width: 3.6, height: 2.2), cornerWidth: 0.8, cornerHeight: 0.8, transform: nil))
+            ctx.fillPath()
+        }
+        ctx.restoreGState()
+    }
+
+    private func drawLeafPile(_ pile: LeafPile, in ctx: CGContext, alpha: CGFloat) {
+        let a = max(0, min(1, pile.amount))
+        guard a > 0.02 else { return }
+
+        ctx.saveGState()
+
+        // 焼き芋のほのかな熾火
+        if pile.isBurning, let grad = CGGradient(
+            colorsSpace: CGColorSpaceCreateDeviceRGB(),
+            colors: [
+                NSColor(calibratedRed: 1.0, green: 0.62, blue: 0.28, alpha: (0.24 + 0.05 * sin(pile.glowPhase)) * alpha).cgColor,
+                NSColor(calibratedRed: 1.0, green: 0.55, blue: 0.22, alpha: 0).cgColor
+            ] as CFArray,
+            locations: [0, 1]
+        ) {
+            let c = CGPoint(x: pile.x, y: 3.0)
+            ctx.drawRadialGradient(grad, startCenter: c, startRadius: 0, endCenter: c, endRadius: 13, options: [])
+        }
+
+        let spots: [(CGFloat, CGFloat)] = [
+            (-4.5, 0.6), (-3.0, 1.6), (-1.2, 2.4), (0.8, 2.9), (2.6, 2.1), (4.2, 1.0),
+            (-2.2, 0.4), (0.2, 1.1), (2.0, 0.5), (-0.6, 3.7), (1.4, 3.9), (3.4, 0.3)
+        ]
+        let hues: [CGFloat] = [0.03, 0.06, 0.09, 0.12, 0.05]
+        let visible = Int(ceil(a * CGFloat(spots.count)))
+        for (idx, pt) in spots.prefix(visible).enumerated() {
+            let c = CGPoint(x: pile.x + pt.0 * (0.55 + 0.45 * a), y: pt.1 * a + 0.8)
+            ctx.saveGState()
+            ctx.translateBy(x: c.x, y: c.y)
+            ctx.rotate(by: CGFloat(idx) * 0.9)
+            ctx.setFillColor(NSColor(
+                calibratedHue: hues[idx % hues.count],
+                saturation: 0.62 + 0.1 * CGFloat(idx % 3) / 2,
+                brightness: 0.82 + 0.08 * CGFloat((idx + 1) % 3) / 2,
+                alpha: alpha * 0.9
+            ).cgColor)
+            let lw = 2.6 * (0.7 + 0.3 * a)
+            ctx.fillEllipse(in: CGRect(x: -lw * 0.5, y: -0.8, width: lw, height: 1.6))
+            ctx.restoreGState()
+        }
         ctx.restoreGState()
     }
 }

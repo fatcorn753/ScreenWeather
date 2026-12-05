@@ -8,6 +8,14 @@ struct ControlPanelView: View {
     let onResetFocusTimer: () -> Void
     let onQuit: () -> Void
 
+    @AppStorage("sw.ui.showTownDetail") private var showTownDetail = false
+    @AppStorage("sw.ui.showBehavior") private var showBehavior = false
+    @AppStorage("sw.ui.showPerformance") private var showPerformance = false
+
+    private var effectiveLiteNow: Bool {
+        state.lightModeEnabled || (state.autoLiteOnLowPower && ProcessInfo.processInfo.isLowPowerModeEnabled)
+    }
+
     private let columns = Array(repeating: GridItem(.flexible(), spacing: 6), count: 3)
 
     var body: some View {
@@ -23,6 +31,15 @@ struct ControlPanelView: View {
                     .padding(.horizontal, 8)
                     .padding(.vertical, 3)
                     .background(.quaternary, in: Capsule())
+                Button {
+                    state.toggleOnOff()
+                } label: {
+                    Image(systemName: "power")
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundStyle(state.weather == .off ? Color.secondary : Color.accentColor)
+                }
+                .buttonStyle(.plain)
+                .help(state.weather == .off ? "天候をオンにする（⌘⇧W）" : "天候をオフにする（⌘⇧W）")
             }
 
             // 3x3 Weather selector grid
@@ -83,7 +100,7 @@ struct ControlPanelView: View {
 
             Divider()
 
-            // Sliders
+            // Sliders（風向きは街の煙・洗濯物、透明度は街にも効くので天候オフでも使える）
             VStack(spacing: 8) {
                 sliderRow(
                     title: "強さ",
@@ -92,6 +109,8 @@ struct ControlPanelView: View {
                     value: $state.intensity,
                     range: 0.1...1.0
                 )
+                .disabled(state.weather == .off)
+                .opacity(state.weather == .off ? 0.45 : 1.0)
 
                 sliderRow(
                     title: "風向き",
@@ -109,20 +128,12 @@ struct ControlPanelView: View {
                     range: 0.2...1.0
                 )
             }
-            .disabled(state.weather == .off)
-            .opacity(state.weather == .off ? 0.45 : 1.0)
 
             Divider()
 
-            // Interaction & Town toggles
+            // 街
             VStack(alignment: .leading, spacing: 7) {
-                Text("インタラクション・街")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-
-                Toggle("画面下部の街と人々", isOn: $state.townEnabled)
-                    .toggleStyle(.switch)
-                    .controlSize(.small)
+                switchRow("画面下部の街と人々", isOn: $state.townEnabled)
 
                 if state.townEnabled {
                     Picker("時間帯", selection: $state.townTimeMode) {
@@ -131,28 +142,63 @@ struct ControlPanelView: View {
                         }
                     }
                     .pickerStyle(.segmented)
+                    .labelsHidden()
                     .controlSize(.small)
+
+                    DisclosureGroup(isExpanded: $showTownDetail) {
+                        VStack(alignment: .leading, spacing: 6) {
+                            switchRow("立ち話・電停での乗り降り", isOn: $state.townChatEnabled)
+                            switchRow("犬の散歩", isOn: $state.townDogsEnabled)
+                            switchRow("屋根の上の猫", isOn: $state.townCatsEnabled)
+                            switchRow("季節の行動（お花見・落ち葉掃き）", isOn: $state.townSeasonalEnabled)
+                        }
+                        .padding(.top, 4)
+                    } label: {
+                        Text("街の暮らし")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
                 }
+            }
 
-                Toggle("マウスに傘をさす", isOn: $state.umbrellaEnabled)
-                    .toggleStyle(.switch)
-                    .controlSize(.small)
+            Divider()
 
-                Toggle("窓ガラスの水滴（雨天時）", isOn: $state.glassDropsEnabled)
-                    .toggleStyle(.switch)
-                    .controlSize(.small)
+            // 動作
+            DisclosureGroup(isExpanded: $showBehavior) {
+                VStack(alignment: .leading, spacing: 6) {
+                    switchRow("マウスカーソルに反応（傘をさす）", isOn: Binding(
+                        get: { state.umbrellaEnabled || state.mouseInteractionEnabled },
+                        set: {
+                            state.umbrellaEnabled = $0
+                            state.mouseInteractionEnabled = $0
+                        }
+                    ))
+                    switchRow("ウィンドウ上端に当たる・積もる", isOn: $state.windowInteractionEnabled)
+                    switchRow("雪を積もらせる", isOn: $state.snowAccumulationEnabled)
+                    if state.weather.isRainy {
+                        switchRow("窓ガラスの水滴", isOn: $state.glassDropsEnabled, disabled: effectiveLiteNow,
+                                  note: effectiveLiteNow ? "軽量モード中はオフになります" : nil)
+                    }
+                }
+                .padding(.top, 4)
+            } label: {
+                Text("動作")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
 
-                Toggle("ウィンドウ上端に当たる・積もる", isOn: $state.windowInteractionEnabled)
-                    .toggleStyle(.switch)
-                    .controlSize(.small)
-
-                Toggle("マウスカーソルに反応", isOn: $state.mouseInteractionEnabled)
-                    .toggleStyle(.switch)
-                    .controlSize(.small)
-
-                Toggle("雪を積もらせる", isOn: $state.snowAccumulationEnabled)
-                    .toggleStyle(.switch)
-                    .controlSize(.small)
+            // パフォーマンス
+            DisclosureGroup(isExpanded: $showPerformance) {
+                VStack(alignment: .leading, spacing: 6) {
+                    switchRow("軽量モード", isOn: $state.lightModeEnabled,
+                              note: "30fps・雨や雪などの粒子を半分に。人や車は減らしません")
+                    switchRow("低電力モードのとき自動で軽量化", isOn: $state.autoLiteOnLowPower)
+                }
+                .padding(.top, 4)
+            } label: {
+                Text("パフォーマンス")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
             }
 
             // Quick actions
@@ -179,7 +225,7 @@ struct ControlPanelView: View {
                     .controlSize(.small)
                 }
 
-                if state.weather.isSnowy || state.snowAccumulationEnabled {
+                if state.weather.isSnowy {
                     Button {
                         state.clearSnowTrigger.send()
                     } label: {
@@ -247,6 +293,13 @@ struct ControlPanelView: View {
             .toggleStyle(.switch)
             .controlSize(.small)
 
+            if !state.launchAtLoginMessage.isEmpty {
+                Text(state.launchAtLoginMessage)
+                    .font(.caption2)
+                    .foregroundStyle(.orange)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+
             HStack {
                 Text("⌘⇧W でオン/オフ切替")
                     .font(.caption2)
@@ -293,6 +346,21 @@ struct ControlPanelView: View {
             }
             Slider(value: value, in: range)
                 .controlSize(.small)
+        }
+    }
+
+    private func switchRow(_ title: String, isOn: Binding<Bool>, disabled: Bool = false, note: String? = nil) -> some View {
+        VStack(alignment: .leading, spacing: 2) {
+            Toggle(title, isOn: isOn)
+                .toggleStyle(.switch)
+                .controlSize(.small)
+                .disabled(disabled)
+            if let note {
+                Text(note)
+                    .font(.caption2)
+                    .foregroundStyle(.tertiary)
+                    .padding(.leading, 2)
+            }
         }
     }
 }

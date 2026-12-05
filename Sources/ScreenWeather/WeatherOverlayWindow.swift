@@ -46,6 +46,10 @@ final class WeatherCanvasView: NSView {
     private let windowTracker = WindowTracker()
 
     private var renderTimer: Timer?
+    private var loopIsLite = false
+    private var effectiveLite: Bool {
+        state.lightModeEnabled || (state.autoLiteOnLowPower && ProcessInfo.processInfo.isLowPowerModeEnabled)
+    }
     private var lastFrameTime: CFTimeInterval = CACurrentMediaTime()
     private var lastWindowScanTime: CFTimeInterval = 0
     private var snowSprite: CGImage?
@@ -102,7 +106,8 @@ final class WeatherCanvasView: NSView {
 
     private func startLoop() {
         lastFrameTime = CACurrentMediaTime()
-        let timer = Timer(timeInterval: 1.0 / 60.0, repeats: true) { [weak self] _ in
+        loopIsLite = effectiveLite
+        let timer = Timer(timeInterval: loopIsLite ? 1.0 / 30.0 : 1.0 / 60.0, repeats: true) { [weak self] _ in
             MainActor.assumeIsolated {
                 self?.tick()
             }
@@ -128,11 +133,23 @@ final class WeatherCanvasView: NSView {
             glassDropsEnabled: state.glassDropsEnabled,
             townEnabled: state.townEnabled,
             townTimeMode: state.townTimeMode,
-            snowAccumulationEnabled: state.snowAccumulationEnabled
+            snowAccumulationEnabled: state.snowAccumulationEnabled,
+            lite: effectiveLite,
+            chatEnabled: state.townChatEnabled,
+            dogsEnabled: state.townDogsEnabled,
+            catsEnabled: state.townCatsEnabled,
+            seasonalEnabled: state.townSeasonalEnabled
         )
 
+        // 軽量モードの切り替えでタイマー周期を変える
+        if effectiveLite != loopIsLite {
+            stopLoop()
+            startLoop()
+            return
+        }
+
         // Periodically scan other windows' visible top edges (~5Hz)
-        if snapshot.windowInteractionEnabled && (now - lastWindowScanTime) >= 0.2 {
+        if snapshot.windowInteractionEnabled && (now - lastWindowScanTime) >= (snapshot.lite ? 0.5 : 0.2) {
             lastWindowScanTime = now
             let surfaces = windowTracker.visibleTopSurfaces(for: screen)
             engine.updateSurfaces(surfaces)
