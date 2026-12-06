@@ -42,6 +42,9 @@ struct TownBuilding {
     var shopAwningHue: CGFloat = 0.02
     var shopDoorOffset: CGFloat = 10
     var shopDoorOpen: CGFloat = 0
+    var shopResidentGuests: Int = 1    // 店内でくつろぐ常連客 (0...2)
+    var shopCafePhase: CGFloat = 0     // コーヒーを飲む・話すアニメーション位相
+    var shopResidentTimer: CGFloat = 20
 
     var roofTopY: CGFloat {
         height + roofHeight
@@ -772,11 +775,17 @@ final class MiniTownEngine {
             cats[i] = cat
         }
 
-        // 4. Update cars & shop doors
+        // 4. Update cars & shop doors / cafe guests
         for i in 0..<buildings.count where buildings[i].hasShop {
             let someoneAtDoor = people.contains { ($0.isEnteringShop || $0.isExitingShop) && $0.shopBuildingIndex == i }
             if !someoneAtDoor {
                 buildings[i].shopDoorOpen = max(0, buildings[i].shopDoorOpen - dt * 3.5)
+            }
+            buildings[i].shopCafePhase += dt
+            buildings[i].shopResidentTimer -= dt
+            if buildings[i].shopResidentTimer <= 0 {
+                buildings[i].shopResidentTimer = CGFloat.random(in: 18...36)
+                buildings[i].shopResidentGuests = [1, 1, 2, 0].randomElement() ?? 1
             }
         }
 
@@ -1200,7 +1209,10 @@ final class MiniTownEngine {
             if placedShopXs.contains(where: { abs($0 - cx) < 220 }) { continue }
             buildings[idx].hasShop = true
             buildings[idx].shopAwningHue = awningHues[placedShopXs.count % awningHues.count]
-            buildings[idx].shopDoorOffset = buildings[idx].width - 11.5
+            buildings[idx].shopDoorOffset = buildings[idx].width - 10.5
+            buildings[idx].shopResidentGuests = placedShopXs.isEmpty ? 2 : 1
+            buildings[idx].shopCafePhase = CGFloat.random(in: 0...(2 * .pi))
+            buildings[idx].shopResidentTimer = CGFloat.random(in: 18...34)
             placedShopXs.append(cx)
         }
 
@@ -1458,9 +1470,16 @@ final class MiniTownEngine {
             ctx.draw(img, in: CGRect(x: 0, y: 0, width: size.width, height: 150))
         }
 
-        // 2.2. 物干し・煙
-        for b in buildings where b.depthLayer == 1 && b.hasClothesline {
-            drawClothesline(b, in: ctx, alpha: alpha * 0.86)
+        // 2.2. 物干し・煙・カフェ店先(ドア開閉＆窓越しのお客さん)
+        for idx in buildings.indices where buildings[idx].depthLayer == 1 {
+            let b = buildings[idx]
+            if b.hasClothesline {
+                drawClothesline(b, in: ctx, alpha: alpha * 0.86)
+            }
+            if b.hasShop {
+                let inShopCount = people.filter { $0.isInShop && $0.shopBuildingIndex == idx }.count
+                drawShopfront(b, inShopCount: inShopCount, in: ctx, alpha: alpha * 0.92, lighting: lighting)
+            }
         }
         drawSmoke(in: ctx, alpha: alpha)
         ctx.setAlpha(1)
@@ -1586,10 +1605,7 @@ final class MiniTownEngine {
             }
         }
 
-        // 1階の小さなお店(ショーウィンドウ + ストライプオーニング + ドア)
-        if b.hasShop {
-            drawShopfront(b, in: ctx, alpha: alpha, lighting: lighting)
-        }
+        // (Shopfronts are drawn dynamically after staticImage so doors & cafe guests animate)
 
         // Snow cap on roof
         if b.snowDepth > 0.3 {
@@ -2717,28 +2733,28 @@ final class MiniTownEngine {
         ctx.restoreGState()
     }
 
-    private func drawShopfront(_ b: TownBuilding, in ctx: CGContext, alpha: CGFloat, lighting: TownLighting) {
-        let shopLeft = b.x + 5
-        let shopRight = b.x + b.width - 5
+    private func drawShopfront(_ b: TownBuilding, inShopCount: Int, in ctx: CGContext, alpha: CGFloat, lighting: TownLighting) {
+        let shopLeft = b.x + 4
+        let shopRight = b.x + b.width - 4
         let shopW = shopRight - shopLeft
         guard shopW >= 32 else { return }
 
         let doorCenterX = b.x + b.shopDoorOffset
-        let doorW: CGFloat = 7.2
-        let doorH: CGFloat = 13.0
-        let winLeft = shopLeft + 1.0
-        let winW = max(12, (doorCenterX - doorW * 0.5) - winLeft - 3.0)
-        let winH: CGFloat = 10.5
-        let winY: CGFloat = 2.5
+        let doorW: CGFloat = 6.8
+        let doorH: CGFloat = 13.5
+        let winLeft = shopLeft + 0.8
+        let winW = max(16, (doorCenterX - doorW * 0.5) - winLeft - 2.6)
+        let winH: CGFloat = 12.2
+        let winY: CGFloat = 2.0
 
         ctx.saveGState()
 
-        // 夕方〜夜はお店の前がふんわり明るく照らされる
-        let warmGlow = max(0.32, lighting.windowLightAlpha)
+        // 夕方〜夜はカフェの前がふんわり明るく照らされる
+        let warmGlow = max(0.36, lighting.windowLightAlpha)
         if let grad = CGGradient(
             colorsSpace: CGColorSpaceCreateDeviceRGB(),
             colors: [
-                NSColor(calibratedRed: 1.0, green: 0.84, blue: 0.50, alpha: 0.24 * warmGlow * alpha).cgColor,
+                NSColor(calibratedRed: 1.0, green: 0.84, blue: 0.50, alpha: 0.26 * warmGlow * alpha).cgColor,
                 NSColor(calibratedRed: 1.0, green: 0.80, blue: 0.45, alpha: 0).cgColor
             ] as CFArray,
             locations: [0, 1]
@@ -2747,21 +2763,65 @@ final class MiniTownEngine {
             ctx.drawRadialGradient(grad, startCenter: glowC, startRadius: 2, endCenter: glowC, endRadius: winW * 0.95, options: [])
         }
 
-        // 温かいショーウィンドウ
+        // 温かいカフェのショーウィンドウ
         let winRect = CGRect(x: winLeft, y: winY, width: winW, height: winH)
-        ctx.setFillColor(NSColor(calibratedRed: 1.0, green: 0.85, blue: 0.54, alpha: (0.45 + 0.45 * warmGlow) * alpha).cgColor)
+        ctx.setFillColor(NSColor(calibratedRed: 1.0, green: 0.86, blue: 0.56, alpha: (0.50 + 0.44 * warmGlow) * alpha).cgColor)
         ctx.fill(winRect)
-        ctx.setStrokeColor(NSColor(calibratedRed: 0.30, green: 0.22, blue: 0.16, alpha: alpha * 0.9).cgColor)
-        ctx.setLineWidth(0.9)
-        ctx.stroke(winRect)
 
-        // 店内の小さなカウンター＆パンっぽいシルエット
-        ctx.setFillColor(NSColor(calibratedRed: 0.45, green: 0.28, blue: 0.16, alpha: alpha * 0.55).cgColor)
-        ctx.fill(CGRect(x: winLeft + 1.2, y: winY + 0.8, width: winW - 2.4, height: 2.2))
-        ctx.fillEllipse(in: CGRect(x: winLeft + 3.0, y: winY + 2.8, width: 3.0, height: 2.0))
-        if winW > 16 {
-            ctx.fillEllipse(in: CGRect(x: winLeft + 8.0, y: winY + 2.8, width: 3.2, height: 2.2))
+        // 窓の中をクリップして「テーブル＋カフェで飲んでいる/話しているシルエット」を描画
+        ctx.saveGState()
+        ctx.clip(to: winRect)
+        ctx.setLineCap(.round)
+        ctx.setLineJoin(.round)
+
+        let totalGuests = min(2, b.shopResidentGuests + inShopCount)
+        let tableX = winLeft + winW * 0.5
+        let tableTopY = winY + 4.4
+        let silColor = NSColor(calibratedRed: 0.24, green: 0.15, blue: 0.11, alpha: alpha * 0.88).cgColor
+        let cupColor = NSColor(calibratedRed: 0.98, green: 0.96, blue: 0.92, alpha: alpha * 0.94).cgColor
+
+        // カフェテーブル
+        ctx.setFillColor(NSColor(calibratedRed: 0.36, green: 0.22, blue: 0.14, alpha: alpha * 0.88).cgColor)
+        ctx.fill(CGRect(x: tableX - 5.2, y: tableTopY - 1.1, width: 10.4, height: 1.2))
+        ctx.fill(CGRect(x: tableX - 0.6, y: winY, width: 1.2, height: tableTopY - winY - 1.0))
+
+        let phase = b.shopCafePhase
+        if totalGuests >= 1 {
+            // 1人目（左側の席、右向き）
+            let gx = tableX - 5.6
+            let sipping = max(0, sin(phase * 0.72) - 0.55) / 0.45   // たまにゆっくりひと口飲む (0...1)
+            let nodding = totalGuests >= 2 ? max(0, sin(phase * 3.4)) * 0.65 : 0
+            drawCafeGuest(
+                seatX: gx, tableTopY: tableTopY, winBottomY: winY,
+                facing: 1, sip: sipping, nod: nodding,
+                phase: phase, silColor: silColor, cupColor: cupColor, alpha: alpha, in: ctx
+            )
         }
+        if totalGuests >= 2 && winW >= 20 {
+            // 2人目（右側の席、左向きで向かい合っておしゃべり）
+            let gx = tableX + 5.6
+            let sipping = max(0, sin(phase * 0.68 + 2.6) - 0.58) / 0.42
+            let nodding = max(0, sin(phase * 3.4 + .pi)) * 0.65
+            drawCafeGuest(
+                seatX: gx, tableTopY: tableTopY, winBottomY: winY,
+                facing: -1, sip: sipping, nod: nodding,
+                phase: phase + 1.4, silColor: silColor, cupColor: cupColor, alpha: alpha, in: ctx
+            )
+        }
+
+        // ガラス窓の淡い斜め反射ライン
+        ctx.setStrokeColor(NSColor(calibratedWhite: 1.0, alpha: 0.22 * alpha).cgColor)
+        ctx.setLineWidth(1.2)
+        ctx.beginPath()
+        ctx.move(to: CGPoint(x: winLeft + 2.5, y: winY + winH - 1.0))
+        ctx.addLine(to: CGPoint(x: winLeft + 6.5, y: winY + winH - 5.0))
+        ctx.strokePath()
+        ctx.restoreGState()
+
+        // 窓枠
+        ctx.setStrokeColor(NSColor(calibratedRed: 0.30, green: 0.20, blue: 0.14, alpha: alpha * 0.92).cgColor)
+        ctx.setLineWidth(0.95)
+        ctx.stroke(winRect)
 
         // 木のドア(出入り時に温かい光が漏れる)
         let doorRect = CGRect(x: doorCenterX - doorW * 0.5, y: 0.5, width: doorW, height: doorH)
@@ -2773,12 +2833,12 @@ final class MiniTownEngine {
             ctx.fill(CGRect(x: doorRect.minX + 0.7, y: 1.0, width: openW, height: doorH - 1.2))
         } else {
             // ドアの小窓
-            ctx.setFillColor(NSColor(calibratedRed: 1.0, green: 0.86, blue: 0.56, alpha: 0.55 * warmGlow * alpha).cgColor)
-            ctx.fill(CGRect(x: doorCenterX - 1.8, y: 7.5, width: 3.6, height: 4.0))
+            ctx.setFillColor(NSColor(calibratedRed: 1.0, green: 0.86, blue: 0.56, alpha: 0.58 * warmGlow * alpha).cgColor)
+            ctx.fill(CGRect(x: doorCenterX - 1.7, y: 7.8, width: 3.4, height: 4.0))
         }
 
         // ストライプのオーニング(日よけテント)
-        let awningY: CGFloat = 14.0
+        let awningY: CGFloat = 14.6
         let awningH: CGFloat = 3.8
         let stripeCount = max(4, Int(shopW / 5.5))
         let stripeW = shopW / CGFloat(stripeCount)
@@ -2798,6 +2858,78 @@ final class MiniTownEngine {
         }
 
         ctx.restoreGState()
+    }
+
+    private func drawCafeGuest(
+        seatX: CGFloat,
+        tableTopY: CGFloat,
+        winBottomY: CGFloat,
+        facing dir: CGFloat,
+        sip: CGFloat,
+        nod: CGFloat,
+        phase: CGFloat,
+        silColor: CGColor,
+        cupColor: CGColor,
+        alpha: CGFloat,
+        in ctx: CGContext
+    ) {
+        let shoulderY = tableTopY + 2.8
+        let headX = seatX + dir * (0.4 + nod * 0.5 - sip * 0.3)
+        let headY = shoulderY + 2.4 - nod * 0.45
+
+        // 椅子の背もたれ
+        ctx.setStrokeColor(silColor)
+        ctx.setLineWidth(1.0)
+        ctx.beginPath()
+        ctx.move(to: CGPoint(x: seatX - dir * 2.2, y: winBottomY))
+        ctx.addLine(to: CGPoint(x: seatX - dir * 2.2, y: shoulderY + 0.8))
+        ctx.strokePath()
+
+        // 座った上半身シルエット
+        ctx.setFillColor(silColor)
+        let body = CGMutablePath()
+        body.move(to: CGPoint(x: seatX - 1.8, y: shoulderY))
+        body.addLine(to: CGPoint(x: seatX + 1.8, y: shoulderY))
+        body.addLine(to: CGPoint(x: seatX + 2.2, y: winBottomY))
+        body.addLine(to: CGPoint(x: seatX - 2.2, y: winBottomY))
+        body.closeSubpath()
+        ctx.addPath(body)
+        ctx.fillPath()
+
+        // 頭
+        let hr: CGFloat = 1.85
+        ctx.fillEllipse(in: CGRect(x: headX - hr, y: headY - hr, width: hr * 2, height: hr * 2))
+
+        // マグカップの位置（テーブルの上 ⇔ 口元へ持ち上げ）
+        let restCupX = seatX + dir * 3.4
+        let restCupY = tableTopY + 0.9
+        let mouthCupX = headX + dir * 1.9
+        let mouthCupY = headY - 0.5
+        let cupX = restCupX + (mouthCupX - restCupX) * sip
+        let cupY = restCupY + (mouthCupY - restCupY) * sip
+
+        // 腕（カップに伸ばす）
+        ctx.setStrokeColor(silColor)
+        ctx.setLineWidth(1.0)
+        ctx.beginPath()
+        ctx.move(to: CGPoint(x: seatX + dir * 1.0, y: shoulderY - 0.8))
+        ctx.addLine(to: CGPoint(x: cupX - dir * 0.6, y: cupY))
+        ctx.strokePath()
+
+        // 小さな白いマグカップ
+        ctx.setFillColor(cupColor)
+        ctx.fill(CGRect(x: cupX - 0.9, y: cupY - 0.7, width: 1.8, height: 1.7))
+
+        // カップがテーブルにあるとき、ほんのり白い湯気がゆらゆら
+        if sip < 0.25 {
+            let sway = sin(phase * 2.8) * 0.6
+            ctx.setStrokeColor(NSColor(calibratedWhite: 1.0, alpha: 0.45 * alpha * (1 - sip * 4)).cgColor)
+            ctx.setLineWidth(0.55)
+            ctx.beginPath()
+            ctx.move(to: CGPoint(x: cupX, y: cupY + 1.2))
+            ctx.addQuadCurve(to: CGPoint(x: cupX + sway, y: cupY + 3.4), control: CGPoint(x: cupX - sway, y: cupY + 2.3))
+            ctx.strokePath()
+        }
     }
 
     private func drawCyclist(
