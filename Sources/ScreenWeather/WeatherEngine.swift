@@ -168,7 +168,7 @@ struct WeatherSettingsSnapshot {
     var lite: Bool = false
     var chatEnabled: Bool = true
     var dogsEnabled: Bool = true
-    var catsEnabled: Bool = false
+    var catsEnabled: Bool = true
     var seasonalEnabled: Bool = true
 }
 

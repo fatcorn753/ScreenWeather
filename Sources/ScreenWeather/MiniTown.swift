@@ -1099,10 +1099,17 @@ final class MiniTownEngine {
             }
         }
 
-        // 路面電車の電停(1〜2か所)
+        // 路面電車の電停(1〜2か所、木と重ならない位置に調整)
         if width > 520 {
-            stops.append(TramStop(x: width * 0.32))
-            if width > 900 { stops.append(TramStop(x: width * 0.72)) }
+            let preferred: [CGFloat] = width > 900 ? [width * 0.30, width * 0.72] : [width * 0.36]
+            for baseX in preferred {
+                var sx = baseX
+                for tree in trees where abs(tree.x - sx) < 28 {
+                    sx += (sx < width * 0.5 ? 32 : -32)
+                }
+                sx = max(48, min(width - 48, sx))
+                stops.append(TramStop(x: sx))
+            }
         }
 
         // Street lamps spaced nicely along the sidewalk
@@ -1383,7 +1390,7 @@ final class MiniTownEngine {
             drawPerson(person, groundY: groundY, in: ctx, alpha: personAlpha, weather: weather)
             if person.hasDog && dogsVisible {
                 let dogGround = min(14, groundSnowHeight(person.dogX) * 0.65)
-                drawLeash(person, personGroundY: groundY, dogGroundY: dogGround, in: ctx, alpha: personAlpha)
+                drawLeash(person, personGroundY: groundY, dogGroundY: dogGround, in: ctx, alpha: personAlpha, weather: weather)
             }
         }
 
@@ -1737,15 +1744,25 @@ final class MiniTownEngine {
         let shoulderY = baseY + h * (0.76 - 0.20 * sit) + bob - bowT * 0.8
         let headY = baseY + h * (0.90 - 0.22 * sit) + bob - nod * 0.9 - bowT * 1.6
 
-        // Legs
+        // Legs (natural bent-knee seated pose when picnicking, crisp stride when walking)
         ctx.setStrokeColor(NSColor(calibratedWhite: 0.12, alpha: alpha * 0.92).cgColor)
         ctx.setLineWidth(1.6)
         ctx.beginPath()
-        let spread = stride * (1 - sit)
-        ctx.move(to: CGPoint(x: baseX, y: hipY))
-        ctx.addLine(to: CGPoint(x: baseX - spread + p.direction * 5.0 * sit, y: baseY + 0.9 * sit))
-        ctx.move(to: CGPoint(x: baseX, y: hipY))
-        ctx.addLine(to: CGPoint(x: baseX + spread + p.direction * 6.0 * sit, y: baseY + 1.5 * sit))
+        if sit > 0.5 {
+            // Seated on the picnic sheet with knees tucked forward
+            let kneeX = baseX + p.direction * 3.6 * sit
+            let kneeY = baseY + 2.6 * sit
+            let footX = baseX + p.direction * 5.6 * sit
+            ctx.move(to: CGPoint(x: baseX, y: hipY))
+            ctx.addLine(to: CGPoint(x: kneeX, y: kneeY))
+            ctx.addLine(to: CGPoint(x: footX, y: baseY + 0.6))
+        } else {
+            let spread = stride * (1 - sit)
+            ctx.move(to: CGPoint(x: baseX, y: hipY))
+            ctx.addLine(to: CGPoint(x: baseX - spread, y: baseY))
+            ctx.move(to: CGPoint(x: baseX, y: hipY))
+            ctx.addLine(to: CGPoint(x: baseX + spread, y: baseY))
+        }
         ctx.strokePath()
 
         // Coat / Torso (small tapered silhouette)
@@ -1764,35 +1781,56 @@ final class MiniTownEngine {
         ctx.setFillColor(NSColor(calibratedWhite: 0.16, alpha: alpha * 0.95).cgColor)
         ctx.fillEllipse(in: CGRect(x: baseX + leanX - headR, y: headY - headR, width: headR * 2, height: headR * 2))
 
-        // 立ち話の身振り手振り(腕を軽く動かす)
+        // 立ち話の身振り手振り(暗い背景でも視認できる繊細なコントラストの腕と手先)
         if gesture > 0.04 {
-            let coatColor = NSColor(calibratedRed: 0.14, green: 0.16, blue: 0.22, alpha: alpha * 0.94)
-            ctx.setStrokeColor(coatColor.cgColor)
-            ctx.setLineWidth(1.2)
+            let armStart = CGPoint(x: baseX + leanX + p.direction * 1.6, y: shoulderY - 1.0)
+            let elbow = CGPoint(x: baseX + leanX + p.direction * 3.2, y: shoulderY - 2.6)
+            let hand = CGPoint(x: baseX + leanX + p.direction * (4.4 + gesture * 2.2), y: shoulderY - 0.8 + gesture * 3.6)
+
+            ctx.setStrokeColor(NSColor(calibratedRed: 0.34, green: 0.38, blue: 0.48, alpha: alpha * 0.92).cgColor)
+            ctx.setLineWidth(1.3)
             ctx.beginPath()
-            ctx.move(to: CGPoint(x: baseX + leanX + p.direction * 1.8, y: shoulderY - 1.0))
-            ctx.addLine(to: CGPoint(x: baseX + leanX + p.direction * 3.4, y: shoulderY - 3.0))
-            ctx.addLine(to: CGPoint(x: baseX + leanX + p.direction * (4.2 + gesture * 2.2), y: shoulderY - 1.0 + gesture * 3.8))
+            ctx.move(to: armStart)
+            ctx.addLine(to: elbow)
+            ctx.addLine(to: hand)
             ctx.strokePath()
+
+            // Tiny hand highlight dot so the gesture reads clearly at miniature scale
+            ctx.setFillColor(NSColor(calibratedRed: 0.78, green: 0.74, blue: 0.70, alpha: alpha * 0.75).cgColor)
+            ctx.fillEllipse(in: CGRect(x: hand.x - 0.85, y: hand.y - 0.85, width: 1.7, height: 1.7))
         }
 
-        // 落ち葉掃きのホウキ
+        // 落ち葉掃きのホウキ(竹ぼうき風の扇形穂先＋縛り紐)
         if p.isSweeping {
-            let tipX = baseX + p.direction * (6.5 + sin(p.sweepPhase) * 3.0)
+            let sweep = sin(p.sweepPhase)
+            let tipX = baseX + p.direction * (7.2 + sweep * 3.2)
+            let handleStart = CGPoint(x: baseX + leanX + p.direction * 1.8, y: shoulderY - 1.4)
+            let neck = CGPoint(x: tipX - p.direction * 0.8, y: baseY + 3.4)
+
             ctx.setStrokeColor(NSColor(calibratedRed: 0.72, green: 0.56, blue: 0.36, alpha: alpha * 0.95).cgColor)
-            ctx.setLineWidth(1.2)
+            ctx.setLineWidth(1.25)
             ctx.beginPath()
-            ctx.move(to: CGPoint(x: baseX + leanX + p.direction * 2.2, y: shoulderY - 2.0))
-            ctx.addLine(to: CGPoint(x: tipX, y: baseY + 1.8))
+            ctx.move(to: handleStart)
+            ctx.addLine(to: neck)
             ctx.strokePath()
 
-            ctx.setStrokeColor(NSColor(calibratedRed: 0.80, green: 0.66, blue: 0.34, alpha: alpha * 0.92).cgColor)
+            // Fan-shaped straw bristle head
+            let bristle = CGMutablePath()
+            bristle.move(to: CGPoint(x: neck.x - 0.9, y: neck.y))
+            bristle.addLine(to: CGPoint(x: neck.x + 0.9, y: neck.y))
+            bristle.addLine(to: CGPoint(x: tipX + p.direction * 2.4, y: baseY + 0.2))
+            bristle.addLine(to: CGPoint(x: tipX - p.direction * 1.8, y: baseY + 0.2))
+            bristle.closeSubpath()
+            ctx.addPath(bristle)
+            ctx.setFillColor(NSColor(calibratedRed: 0.82, green: 0.67, blue: 0.36, alpha: alpha * 0.94).cgColor)
+            ctx.fillPath()
+
+            // Dark binding band at neck
+            ctx.setStrokeColor(NSColor(calibratedRed: 0.38, green: 0.24, blue: 0.16, alpha: alpha * 0.9).cgColor)
             ctx.setLineWidth(0.9)
             ctx.beginPath()
-            for k in [CGFloat(-1.4), 0.2, 1.8] {
-                ctx.move(to: CGPoint(x: tipX, y: baseY + 1.9))
-                ctx.addLine(to: CGPoint(x: tipX + p.direction * k, y: baseY + 0.1))
-            }
+            ctx.move(to: CGPoint(x: neck.x - 1.1, y: neck.y - 0.3))
+            ctx.addLine(to: CGPoint(x: neck.x + 1.1, y: neck.y - 0.3))
             ctx.strokePath()
         }
 
@@ -2174,122 +2212,202 @@ final class MiniTownEngine {
         ctx.addLine(to: CGPoint(x: x1, y: lineY + 0.6))
         ctx.strokePath()
 
-        // 洗濯物(取り込み中は順に小さくなって屋根の端へ滑り消える)
-        let n = min(b.laundryHues.count, max(3, Int((x1 - x0) / 9)))
+        // 洗濯物(Tシャツ・ズボン・タオル・スカートのシルエットを描き分け)
+        let n = min(b.laundryHues.count, max(3, Int((x1 - x0) / 10)))
         let mid = b.x + b.width * 0.5
         let span = (x1 - x0) / CGFloat(max(1, n))
-        let sats: [CGFloat] = [0.62, 0.70, 0.56, 0.74]
-        let bris: [CGFloat] = [0.88, 0.85, 0.91, 0.87]
+        let sats: [CGFloat] = [0.58, 0.45, 0.52, 0.64]
+        let bris: [CGFloat] = [0.90, 0.84, 0.93, 0.88]
         for i in 0..<n {
             let c = 0.5 * CGFloat(n - 1 - i) / CGFloat(max(1, n - 1))
             let v = max(0, min(1, (b.laundryAmount - c) / 0.5))
             guard v > 0.02 else { continue }
 
             let cx = x0 + (CGFloat(i) + 0.5) * span
-            let w = 4.0 * (0.4 + 0.6 * v)
-            let hgt = 5.0 * (0.4 + 0.6 * v)
+            let scale = 0.4 + 0.6 * v
             let slide = (1 - v) * (cx < mid ? -7.0 : 7.0)
-            let lift = (1 - v) * 3.0
+            let lift = (1 - v) * 2.5
             let rushing = v < 0.98
             let jitter = rushing ? sin(clock * 38 + CGFloat(i) * 2.0) * 0.7 * (1 - v) : 0
-            let gust = sin(clock * 7.0 + b.laundrySeed + CGFloat(i)) * abs(windNow) * 0.8
-            let sway = sin(clock * 2.3 + b.laundrySeed + CGFloat(i) * 1.3) * 0.9 + windNow * 3.2 + gust + jitter
+            let gust = sin(clock * 6.5 + b.laundrySeed + CGFloat(i)) * abs(windNow) * 0.8
+            let sway = sin(clock * 2.3 + b.laundrySeed + CGFloat(i) * 1.3) * 0.85 + windNow * 2.8 + gust + jitter
             let topY = lineY + 0.4 + lift
             let px = cx + slide
 
+            // Rotate slightly around the clothespin point so the garment swings naturally in the wind
+            let swingAngle = max(-0.55, min(0.55, sway * 0.14))
+            ctx.saveGState()
+            ctx.translateBy(x: px, y: topY)
+            ctx.rotate(by: swingAngle)
+            ctx.scaleBy(x: scale, y: scale)
+
             let path = CGMutablePath()
-            path.move(to: CGPoint(x: px - w * 0.5, y: topY))
-            path.addLine(to: CGPoint(x: px + w * 0.5, y: topY))
-            path.addLine(to: CGPoint(x: px + w * 0.5 + sway, y: topY - hgt))
-            path.addLine(to: CGPoint(x: px - w * 0.5 + sway * 0.9, y: topY - hgt + sin(clock * 3.1 + CGFloat(i)) * 0.3))
-            path.closeSubpath()
+            switch i % 4 {
+            case 0:
+                // T-shirt with tiny sleeves
+                path.move(to: CGPoint(x: -1.6, y: 0))
+                path.addLine(to: CGPoint(x: 1.6, y: 0))
+                path.addLine(to: CGPoint(x: 3.1, y: -1.4))
+                path.addLine(to: CGPoint(x: 2.3, y: -2.4))
+                path.addLine(to: CGPoint(x: 1.7, y: -1.8))
+                path.addLine(to: CGPoint(x: 1.7, y: -5.2))
+                path.addLine(to: CGPoint(x: -1.7, y: -5.2))
+                path.addLine(to: CGPoint(x: -1.7, y: -1.8))
+                path.addLine(to: CGPoint(x: -2.3, y: -2.4))
+                path.addLine(to: CGPoint(x: -3.1, y: -1.4))
+                path.closeSubpath()
+            case 1:
+                // Trousers / pants with two legs
+                path.move(to: CGPoint(x: -1.8, y: 0))
+                path.addLine(to: CGPoint(x: 1.8, y: 0))
+                path.addLine(to: CGPoint(x: 2.0, y: -5.8))
+                path.addLine(to: CGPoint(x: 0.4, y: -5.8))
+                path.addLine(to: CGPoint(x: 0.0, y: -2.3))
+                path.addLine(to: CGPoint(x: -0.4, y: -5.8))
+                path.addLine(to: CGPoint(x: -2.0, y: -5.8))
+                path.closeSubpath()
+            case 2:
+                // Bath towel (soft rounded rectangle)
+                path.addRoundedRect(in: CGRect(x: -2.0, y: -5.4, width: 4.0, height: 5.4), cornerWidth: 0.6, cornerHeight: 0.6)
+            default:
+                // Flared skirt / dress
+                path.move(to: CGPoint(x: -1.4, y: 0))
+                path.addLine(to: CGPoint(x: 1.4, y: 0))
+                path.addLine(to: CGPoint(x: 2.7, y: -5.4))
+                path.addLine(to: CGPoint(x: -2.7, y: -5.4))
+                path.closeSubpath()
+            }
+
             ctx.addPath(path)
             ctx.setFillColor(NSColor(
                 calibratedHue: b.laundryHues[i],
                 saturation: sats[i % 4],
                 brightness: bris[i % 4],
-                alpha: alpha * 0.9 * min(1, v * 2)
+                alpha: alpha * 0.92 * min(1, v * 2)
             ).cgColor)
             ctx.fillPath()
+
+            // Tiny clothespin dot at the line
+            ctx.setFillColor(NSColor(calibratedWhite: 0.95, alpha: alpha * 0.75 * min(1, v * 2)).cgColor)
+            ctx.fillEllipse(in: CGRect(x: -0.5, y: -0.4, width: 1.0, height: 1.0))
+            ctx.restoreGState()
         }
         ctx.restoreGState()
     }
 
     private func drawTramStop(_ stop: TramStop, in ctx: CGContext, alpha: CGFloat, lighting: TownLighting) {
         let x = stop.x
-        let ink = NSColor(calibratedRed: 0.15, green: 0.17, blue: 0.24, alpha: alpha * 0.85)
+        let ink = NSColor(calibratedRed: 0.14, green: 0.17, blue: 0.24, alpha: alpha * 0.92)
+        let trim = NSColor(calibratedRed: 0.34, green: 0.40, blue: 0.50, alpha: alpha * 0.72)
         ctx.saveGState()
         ctx.setLineCap(.round)
         ctx.setLineJoin(.round)
 
-        // 屋根の下のほのかな明かり
-        if lighting.windowLightAlpha > 0.3, let grad = CGGradient(
+        // 屋根の下の温かい待合照明
+        if lighting.windowLightAlpha > 0.25, let grad = CGGradient(
             colorsSpace: CGColorSpaceCreateDeviceRGB(),
             colors: [
-                NSColor(calibratedRed: 1.0, green: 0.86, blue: 0.56, alpha: 0.22 * alpha * lighting.windowLightAlpha).cgColor,
+                NSColor(calibratedRed: 1.0, green: 0.87, blue: 0.58, alpha: 0.28 * alpha * lighting.windowLightAlpha).cgColor,
                 NSColor(calibratedRed: 1.0, green: 0.84, blue: 0.50, alpha: 0).cgColor
             ] as CFArray,
             locations: [0, 1]
         ) {
-            let c = CGPoint(x: x, y: 17)
-            ctx.drawRadialGradient(grad, startCenter: c, startRadius: 0, endCenter: c, endRadius: 17, options: [])
+            let c = CGPoint(x: x, y: 18)
+            ctx.drawRadialGradient(grad, startCenter: c, startRadius: 0, endCenter: c, endRadius: 20, options: [])
         }
 
-        // 支柱 + 屋根(幅 26 × 高さ 22)
+        // 半透明の背面ガラスパネル(電停シェルター感)
+        let glassRect = CGRect(x: x - 11.5, y: 2.5, width: 23, height: 17.5)
+        ctx.setFillColor(NSColor(calibratedRed: 0.62, green: 0.76, blue: 0.90, alpha: alpha * 0.16).cgColor)
+        ctx.fill(glassRect)
+        ctx.setStrokeColor(trim.cgColor)
+        ctx.setLineWidth(0.75)
+        ctx.stroke(glassRect)
+
+        // 支柱 + 緩やかな傾斜屋根
         ctx.setStrokeColor(ink.cgColor)
-        ctx.setLineWidth(1.0)
+        ctx.setLineWidth(1.4)
         ctx.beginPath()
-        ctx.move(to: CGPoint(x: x - 11, y: 0))
-        ctx.addLine(to: CGPoint(x: x - 11, y: 21))
-        ctx.move(to: CGPoint(x: x + 11, y: 0))
-        ctx.addLine(to: CGPoint(x: x + 11, y: 21))
+        ctx.move(to: CGPoint(x: x - 11.5, y: 0))
+        ctx.addLine(to: CGPoint(x: x - 11.5, y: 20.5))
+        ctx.move(to: CGPoint(x: x + 11.5, y: 0))
+        ctx.addLine(to: CGPoint(x: x + 11.5, y: 20.5))
         ctx.strokePath()
+
+        let roof = CGMutablePath()
+        roof.move(to: CGPoint(x: x - 14.5, y: 20.0))
+        roof.addLine(to: CGPoint(x: x + 14.5, y: 21.4))
+        roof.addLine(to: CGPoint(x: x + 14.5, y: 23.0))
+        roof.addLine(to: CGPoint(x: x - 14.5, y: 21.8))
+        roof.closeSubpath()
+        ctx.addPath(roof)
         ctx.setFillColor(ink.cgColor)
-        ctx.addPath(CGPath(roundedRect: CGRect(x: x - 13, y: 20.6, width: 26, height: 1.8), cornerWidth: 0.9, cornerHeight: 0.9, transform: nil))
         ctx.fillPath()
 
-        // ベンチ
-        ctx.setFillColor(NSColor(calibratedRed: 0.30, green: 0.24, blue: 0.20, alpha: alpha * 0.85).cgColor)
-        ctx.fill(CGRect(x: x - 7, y: 5.0, width: 14, height: 1.2))
+        // 屋根裏の小さな蛍光灯バー
+        if lighting.windowLightAlpha > 0.25 {
+            ctx.setFillColor(NSColor(calibratedRed: 1.0, green: 0.93, blue: 0.74, alpha: 0.85 * alpha * lighting.windowLightAlpha).cgColor)
+            ctx.fill(CGRect(x: x - 5.5, y: 19.8, width: 11, height: 1.0))
+        }
+
+        // 木製ベンチ(座面 + 背もたれ)
+        ctx.setFillColor(NSColor(calibratedRed: 0.44, green: 0.32, blue: 0.22, alpha: alpha * 0.92).cgColor)
+        ctx.fill(CGRect(x: x - 7.5, y: 5.0, width: 15, height: 1.4))
+        ctx.fill(CGRect(x: x - 7.5, y: 7.4, width: 15, height: 1.2))
         ctx.setStrokeColor(ink.cgColor)
-        ctx.setLineWidth(0.8)
+        ctx.setLineWidth(0.9)
         ctx.beginPath()
-        ctx.move(to: CGPoint(x: x - 6, y: 5))
-        ctx.addLine(to: CGPoint(x: x - 6, y: 0))
-        ctx.move(to: CGPoint(x: x + 6, y: 5))
-        ctx.addLine(to: CGPoint(x: x + 6, y: 0))
+        ctx.move(to: CGPoint(x: x - 6.2, y: 8.6))
+        ctx.addLine(to: CGPoint(x: x - 6.2, y: 0))
+        ctx.move(to: CGPoint(x: x + 6.2, y: 8.6))
+        ctx.addLine(to: CGPoint(x: x + 6.2, y: 0))
         ctx.strokePath()
 
-        // 標識ポール
-        ctx.setLineWidth(1.0)
+        // レトロ電停標識ポール
+        let poleX = x + 17.5
+        ctx.setStrokeColor(ink.cgColor)
+        ctx.setLineWidth(1.2)
         ctx.beginPath()
-        ctx.move(to: CGPoint(x: x + 17, y: 0))
-        ctx.addLine(to: CGPoint(x: x + 17, y: 16))
+        ctx.move(to: CGPoint(x: poleX, y: 0))
+        ctx.addLine(to: CGPoint(x: poleX, y: 16.5))
         ctx.strokePath()
-        ctx.setFillColor(NSColor(calibratedRed: 0.22, green: 0.40, blue: 0.36, alpha: alpha * 0.92).cgColor)
-        ctx.fillEllipse(in: CGRect(x: x + 14.6, y: 15.2, width: 4.8, height: 4.8))
-        ctx.setFillColor(NSColor(calibratedRed: 0.96, green: 0.94, blue: 0.86, alpha: alpha * 0.8).cgColor)
-        ctx.fillEllipse(in: CGRect(x: x + 16.0, y: 16.6, width: 2.0, height: 2.0))
+
+        let signRect = CGRect(x: poleX - 3.0, y: 15.6, width: 6.0, height: 6.0)
+        ctx.setFillColor(NSColor(calibratedRed: 0.18, green: 0.42, blue: 0.36, alpha: alpha * 0.95).cgColor)
+        ctx.fillEllipse(in: signRect)
+        ctx.setStrokeColor(NSColor(calibratedRed: 0.94, green: 0.92, blue: 0.86, alpha: alpha * 0.85).cgColor)
+        ctx.setLineWidth(0.8)
+        ctx.strokeEllipse(in: signRect)
+        ctx.setFillColor(NSColor(calibratedRed: 0.96, green: 0.94, blue: 0.88, alpha: alpha * 0.9).cgColor)
+        ctx.fill(CGRect(x: poleX - 1.6, y: 18.1, width: 3.2, height: 1.1))
 
         ctx.restoreGState()
     }
 
+    private func dogHopOffset(for p: TownPerson, weather: WeatherType) -> CGFloat {
+        if p.chatPartnerID != nil {
+            return pow(max(0, sin(p.dogHop)), 4) * 3.0
+        } else if weather.isSnowy && !p.standing {
+            return abs(sin(p.dogHop)) * 3.0
+        }
+        return 0
+    }
+
     private func drawDog(_ p: TownPerson, groundY: CGFloat, in ctx: CGContext, alpha: CGFloat, weather: WeatherType) {
         let coats: [NSColor] = [
-            NSColor(calibratedRed: 0.22, green: 0.17, blue: 0.15, alpha: alpha * 0.95),
-            NSColor(calibratedRed: 0.70, green: 0.58, blue: 0.42, alpha: alpha * 0.95),
-            NSColor(calibratedRed: 0.34, green: 0.36, blue: 0.43, alpha: alpha * 0.95)
+            NSColor(calibratedRed: 0.24, green: 0.18, blue: 0.14, alpha: alpha * 0.96),
+            NSColor(calibratedRed: 0.78, green: 0.62, blue: 0.42, alpha: alpha * 0.96),
+            NSColor(calibratedRed: 0.88, green: 0.86, blue: 0.84, alpha: alpha * 0.96)
+        ]
+        let collarColors: [NSColor] = [
+            NSColor(calibratedRed: 0.90, green: 0.28, blue: 0.28, alpha: alpha * 0.95),
+            NSColor(calibratedRed: 0.24, green: 0.56, blue: 0.88, alpha: alpha * 0.95),
+            NSColor(calibratedRed: 0.92, green: 0.56, blue: 0.20, alpha: alpha * 0.95)
         ]
         let coat = coats[p.dogCoat % coats.count]
+        let collarColor = collarColors[p.dogCoat % collarColors.count]
         let chatting = p.chatPartnerID != nil
-        let snowy = weather.isSnowy
-
-        var hop: CGFloat = 0
-        if chatting {
-            hop = pow(max(0, sin(p.dogHop)), 4) * 3.0
-        } else if snowy && !p.standing {
-            hop = abs(sin(p.dogHop)) * 3.0
-        }
+        let hop = dogHopOffset(for: p, weather: weather)
 
         ctx.saveGState()
         ctx.translateBy(x: p.dogX, y: groundY + hop)
@@ -2299,50 +2417,81 @@ final class MiniTownEngine {
         ctx.setFillColor(coat.cgColor)
         ctx.setStrokeColor(coat.cgColor)
 
-        // 脚(前後を逆位相で)
-        let swing = p.standing ? 0 : sin(p.dogPhase) * 1.6
-        ctx.setLineWidth(1.0)
+        // 4本脚(前後を逆位相でトコトコ)
+        let swing = p.standing ? 0 : sin(p.dogPhase) * 1.8
+        ctx.setLineWidth(1.15)
         ctx.beginPath()
-        ctx.move(to: CGPoint(x: 1.6, y: 2.4))
-        ctx.addLine(to: CGPoint(x: 1.6 + swing, y: 0))
-        ctx.move(to: CGPoint(x: 0.4, y: 2.4))
-        ctx.addLine(to: CGPoint(x: 0.4 - swing, y: 0))
-        ctx.move(to: CGPoint(x: -2.4, y: 2.4))
+        ctx.move(to: CGPoint(x: 1.9, y: 2.8))
+        ctx.addLine(to: CGPoint(x: 1.9 + swing, y: 0))
+        ctx.move(to: CGPoint(x: 0.6, y: 2.8))
+        ctx.addLine(to: CGPoint(x: 0.6 - swing, y: 0))
+        ctx.move(to: CGPoint(x: -2.4, y: 2.8))
         ctx.addLine(to: CGPoint(x: -2.4 - swing, y: 0))
-        ctx.move(to: CGPoint(x: -3.2, y: 2.4))
-        ctx.addLine(to: CGPoint(x: -3.2 + swing, y: 0))
+        ctx.move(to: CGPoint(x: -3.4, y: 2.8))
+        ctx.addLine(to: CGPoint(x: -3.4 + swing, y: 0))
         ctx.strokePath()
 
-        // しっぽ(ブンブン)
-        let wag = sin(p.dogTail) * (chatting ? 2.4 : 1.4)
-        ctx.setLineWidth(1.1)
+        // くるんと上がったしっぽ(ブンブン振る)
+        let wag = sin(p.dogTail) * (chatting ? 2.8 : 1.5)
+        ctx.setLineWidth(1.25)
         ctx.beginPath()
-        ctx.move(to: CGPoint(x: -3.4, y: 4.4))
-        ctx.addQuadCurve(to: CGPoint(x: -5.4, y: 6.2 + wag * 0.5), control: CGPoint(x: -5.0, y: 4.6 + wag * 0.3))
+        ctx.move(to: CGPoint(x: -3.6, y: 4.5))
+        ctx.addQuadCurve(to: CGPoint(x: -5.6 + wag * 0.35, y: 7.4 + wag * 0.3), control: CGPoint(x: -5.8, y: 5.2))
         ctx.strokePath()
 
-        // 胴・頭・耳
-        ctx.fillEllipse(in: CGRect(x: -3.7, y: 2.0, width: 6.2, height: 3.4))
-        ctx.fillEllipse(in: CGRect(x: 1.7, y: 3.2, width: 3.6, height: 3.2))
+        // 胴体
+        ctx.fillEllipse(in: CGRect(x: -4.0, y: 2.1, width: 6.8, height: 3.7))
+
+        // 首輪(アクセントカラーで犬らしさアップ)
+        ctx.setStrokeColor(collarColor.cgColor)
+        ctx.setLineWidth(1.2)
+        ctx.beginPath()
+        ctx.move(to: CGPoint(x: 1.4, y: 4.9))
+        ctx.addLine(to: CGPoint(x: 2.8, y: 3.7))
+        ctx.strokePath()
+
+        // 頭 + マズル(鼻先)
+        ctx.setFillColor(coat.cgColor)
+        ctx.fillEllipse(in: CGRect(x: 1.7, y: 3.8, width: 3.7, height: 3.3))
+        ctx.fillEllipse(in: CGRect(x: 4.2, y: 4.1, width: 2.4, height: 1.8))
+
+        // ちょこんとした黒い鼻と目
+        ctx.setFillColor(NSColor(calibratedWhite: 0.08, alpha: alpha * 0.95).cgColor)
+        ctx.fillEllipse(in: CGRect(x: 5.9, y: 4.9, width: 1.0, height: 0.9))
+        let eyeColor = p.dogCoat == 0
+            ? NSColor(calibratedRed: 0.95, green: 0.90, blue: 0.78, alpha: alpha * 0.85)
+            : NSColor(calibratedWhite: 0.10, alpha: alpha * 0.95)
+        ctx.setFillColor(eyeColor.cgColor)
+        ctx.fillEllipse(in: CGRect(x: 4.0, y: 5.5, width: 0.9, height: 0.9))
+
+        // 耳(犬種っぽく少し大きめの立ち耳/垂れ耳)
+        ctx.setFillColor(coat.cgColor)
         let ear = CGMutablePath()
-        ear.move(to: CGPoint(x: 2.3, y: 5.9))
-        ear.addLine(to: CGPoint(x: 2.1, y: 7.6))
-        ear.addLine(to: CGPoint(x: 3.5, y: 6.2))
-        ear.closeSubpath()
+        if p.dogCoat == 1 {
+            // 柴犬風のピンとした三角耳
+            ear.move(to: CGPoint(x: 2.2, y: 6.5))
+            ear.addLine(to: CGPoint(x: 2.4, y: 8.6))
+            ear.addLine(to: CGPoint(x: 3.8, y: 6.8))
+            ear.closeSubpath()
+        } else {
+            // 少し丸みのある垂れ耳
+            ear.addEllipse(in: CGRect(x: 1.6, y: 4.4, width: 1.6, height: 2.8))
+        }
         ctx.addPath(ear)
         ctx.fillPath()
 
         ctx.restoreGState()
     }
 
-    private func drawLeash(_ p: TownPerson, personGroundY: CGFloat, dogGroundY: CGFloat, in ctx: CGContext, alpha: CGFloat) {
+    private func drawLeash(_ p: TownPerson, personGroundY: CGFloat, dogGroundY: CGFloat, in ctx: CGContext, alpha: CGFloat, weather: WeatherType) {
+        let hop = dogHopOffset(for: p, weather: weather)
         let hand = CGPoint(x: p.x + p.direction * 2.6, y: personGroundY + p.height * 0.50)
-        let collar = CGPoint(x: p.dogX - p.direction * 1.0, y: dogGroundY + 4.6)
-        let mid = CGPoint(x: (hand.x + collar.x) * 0.5, y: min(hand.y, collar.y) - 1.8)
+        let collar = CGPoint(x: p.dogX + p.direction * 2.0, y: dogGroundY + hop + 4.4)
+        let mid = CGPoint(x: (hand.x + collar.x) * 0.5, y: min(hand.y, collar.y) - 1.6)
         ctx.saveGState()
         ctx.setLineCap(.round)
-        ctx.setStrokeColor(NSColor(calibratedRed: 0.78, green: 0.62, blue: 0.40, alpha: alpha * 0.7).cgColor)
-        ctx.setLineWidth(0.6)
+        ctx.setStrokeColor(NSColor(calibratedRed: 0.80, green: 0.64, blue: 0.42, alpha: alpha * 0.78).cgColor)
+        ctx.setLineWidth(0.75)
         ctx.beginPath()
         ctx.move(to: hand)
         ctx.addQuadCurve(to: collar, control: mid)

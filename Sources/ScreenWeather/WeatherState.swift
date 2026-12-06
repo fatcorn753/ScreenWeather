@@ -139,7 +139,7 @@ final class WeatherState: ObservableObject {
         didSet { if !isInitializing { defaults.set(townChatEnabled, forKey: Keys.townChat) } }
     }
 
-    @Published var townCatsEnabled: Bool = false {
+    @Published var townCatsEnabled: Bool = true {
         didSet { if !isInitializing { defaults.set(townCatsEnabled, forKey: Keys.townCats) } }
     }
 
