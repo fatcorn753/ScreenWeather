@@ -109,6 +109,7 @@ struct TownPerson {
     var boardTargetX: CGFloat = 0
     var isRiding: Bool = false
     var isAlighting: Bool = false
+    var alightDelay: CGFloat = 0      // 降車時の時間差
     var isOffDuty: Bool = false       // 時間帯(夜/深夜など)でお休み中
     // (5) 落ち葉掃き / お花見
     var isSweeping: Bool = false
@@ -255,6 +256,8 @@ final class MiniTownEngine {
     private var windowToggleTimer: CGFloat = 0
     private var snowmanSpawnCooldown: CGFloat = 4.0
     private var streetClockX: CGFloat = 0
+    /// この世界独自の時刻 (0.0 ..< 24.0)。約10分で1日が1周する（初期値 7:15 朝の通勤時間から開始）
+    private var worldHour: CGFloat = 7.25
 
     func resize(to newSize: CGSize) {
         guard newSize.width > 100, newSize.height > 100 else { return }
@@ -321,6 +324,11 @@ final class MiniTownEngine {
     ) {
         guard size.width > 0 else { return }
         clock += dt
+        if settings.townTimeMode == .world {
+            // 1日 = 600秒 (10分) → 実時間25秒で街の1時間
+            worldHour += dt * (24.0 / 600.0)
+            if worldHour >= 24.0 { worldHour -= 24.0 }
+        }
         windNow = settings.wind
         dogsVisible = settings.dogsEnabled
         catsVisible = settings.catsEnabled
@@ -395,7 +403,13 @@ final class MiniTownEngine {
             if p.bagTimer > 0 { p.bagTimer = max(0, p.bagTimer - dt) }
             p.sitBlend += ((p.isSitting ? 1.0 : 0.0) - p.sitBlend) * min(1, dt * 4.0)
             if p.isAlighting {
-                p.fade = min(1, p.fade + dt * 1.8)
+                if p.alightDelay > 0 {
+                    p.alightDelay -= dt
+                    p.standing = true
+                    people[i] = p
+                    continue
+                }
+                p.fade = min(1, p.fade + dt * 2.0)
                 if p.fade >= 1 { p.isAlighting = false }
             }
 
@@ -880,7 +894,7 @@ final class MiniTownEngine {
                     if d > -1.5 && d < 80 {
                         target = min(target, max(6, tram.speed * d / 80))
                         if d <= 1.5 {
-                            beginDwell(at: idx)
+                            beginDwell(at: idx, timeMode: settings.townTimeMode)
                             break
                         }
                     }
@@ -931,8 +945,16 @@ final class MiniTownEngine {
     }
 
     private func resolvedMode(_ mode: TownTimeMode) -> TownTimeMode {
-        guard mode == .auto else { return mode }
-        let hour = Calendar.current.component(.hour, from: Date())
+        let hour: CGFloat
+        switch mode {
+        case .world:
+            hour = worldHour
+        case .real:
+            let comps = Calendar.current.dateComponents([.hour, .minute], from: Date())
+            hour = CGFloat(comps.hour ?? 12) + CGFloat(comps.minute ?? 0) / 60.0
+        default:
+            return mode
+        }
         if hour >= 6 && hour < 9 { return .morning }
         if hour >= 9 && hour < 16 { return .day }
         if hour >= 16 && hour < 19 { return .evening }
@@ -943,13 +965,13 @@ final class MiniTownEngine {
     private func dayCycleProfile(for mode: TownTimeMode) -> DayCycleProfile {
         switch resolvedMode(mode) {
         case .morning:
-            // 通勤・通学ラッシュ: 人・車・自転車が多く、電停に列ができる
+            // 通勤・通学ラッシュ: 人・車・自転車が多く、電停に乗車の列ができる
             return DayCycleProfile(
                 activePeopleRatio: 1.0, walkSpeedMult: 1.16,
                 activeCarRatio: 1.0,
                 cyclistsEnabled: true, cyclistCooldownRange: 2.5...7.0,
                 tramRunning: true, tramCooldownRange: 6.0...12.0,
-                maxQueuePerStop: 5, queueJoinRate: 2.4,
+                maxQueuePerStop: 5, queueJoinRate: 2.6,
                 cafeOpen: true, laundryAllowed: true
             )
         case .day:
@@ -962,22 +984,22 @@ final class MiniTownEngine {
                 cafeOpen: true, laundryAllowed: true
             )
         case .evening:
-            // 帰宅ラッシュ: 人・車・電停の列が増え、洗濯物は取り込まれる
+            // 帰宅ラッシュ: 乗る人はほとんどおらず、電車から降りてくる人が多い。洗濯物は取り込まれる
             return DayCycleProfile(
-                activePeopleRatio: 0.95, walkSpeedMult: 1.12,
+                activePeopleRatio: 0.95, walkSpeedMult: 1.10,
                 activeCarRatio: 0.92,
                 cyclistsEnabled: true, cyclistCooldownRange: 3.5...9.0,
-                tramRunning: true, tramCooldownRange: 7.5...14.0,
-                maxQueuePerStop: 4, queueJoinRate: 1.8,
+                tramRunning: true, tramCooldownRange: 7.5...13.0,
+                maxQueuePerStop: 1, queueJoinRate: 0.22,
                 cafeOpen: true, laundryAllowed: false
             )
-        case .night, .auto:
+        case .night, .world, .real:
             return DayCycleProfile(
                 activePeopleRatio: 0.55, walkSpeedMult: 0.95,
                 activeCarRatio: 0.50,
                 cyclistsEnabled: true, cyclistCooldownRange: 9.0...18.0,
                 tramRunning: true, tramCooldownRange: 16.0...26.0,
-                maxQueuePerStop: 2, queueJoinRate: 0.6,
+                maxQueuePerStop: 2, queueJoinRate: 0.55,
                 cafeOpen: true, laundryAllowed: false
             )
         case .lateNight:
@@ -1023,28 +1045,61 @@ final class MiniTownEngine {
         }
     }
 
-    private func beginDwell(at idx: Int) {
+    private func beginDwell(at idx: Int, timeMode: TownTimeMode) {
+        let resolved = resolvedMode(timeMode)
+        let isEveningRush = (resolved == .evening)
         tram.isDwelling = true
         tram.currentSpeed = 0
         tram.x = stops[idx].x
-        tram.dwellTimer = CGFloat.random(in: 4.5...6.5)
+        tram.dwellTimer = isEveningRush ? CGFloat.random(in: 5.0...7.0) : CGFloat.random(in: 4.5...6.5)
         tram.servedStops.insert(idx)
 
-        // 降車
+        // 1. 乗車中の人が降車
+        var alighted = 0
         for i in 0..<people.count where people[i].isRiding {
-            guard CGFloat.random(in: 0...1) < 0.6 else { continue }
+            guard isEveningRush || CGFloat.random(in: 0...1) < 0.6 else { continue }
             people[i].isRiding = false
             people[i].isAlighting = true
+            people[i].alightDelay = CGFloat(alighted) * 0.42
             people[i].fade = 0
-            people[i].x = tram.x + (CGFloat.random(in: 0...1) < 0.5 ? -14 : 14)
+            people[i].x = tram.x + (alighted % 2 == 0 ? -14 : 14)
             people[i].direction = Bool.random() ? 1 : -1
             people[i].stopIndex = nil
+            alighted += 1
         }
-        // 乗車
+
+        // 2. 夕方の帰宅ラッシュは、電車からさらに3〜4人が時間差でぞろぞろ降りてくる！
+        if isEveningRush {
+            let targetAlight = Int.random(in: 3...4)
+            if alighted < targetAlight {
+                let candidates = people.indices.filter { i in
+                    let p = people[i]
+                    if p.isOffDuty { return true }
+                    return !p.hasDog && !p.isRiding && !p.isBoarding && !p.isAlighting
+                        && !p.isInShop && !p.isEnteringShop && !p.isExitingShop
+                        && p.chatPartnerID == nil && p.stopIndex == nil
+                        && !p.isShoveling && !p.isSweeping && p.picnicID == nil
+                        && (p.x < 45 || p.x > size.width - 45)
+                }.shuffled()
+                for i in candidates {
+                    guard alighted < targetAlight else { break }
+                    people[i].isOffDuty = false
+                    people[i].isAlighting = true
+                    people[i].alightDelay = 0.35 + CGFloat(alighted) * 0.48
+                    people[i].fade = 0
+                    people[i].x = tram.x + (alighted % 2 == 0 ? -14 : 14)
+                    people[i].direction = (alighted % 2 == 0) ? -1 : 1
+                    people[i].stopIndex = nil
+                    alighted += 1
+                }
+            }
+        }
+
+        // 3. 乗車（朝の通勤ラッシュは並んだ列が順番に乗り込む）
         var k = 0
         for i in 0..<people.count where people[i].stopIndex == idx && !people[i].isBoarding && !people[i].isRiding {
             people[i].isBoarding = true
-            people[i].boardDelay = 0.6 + CGFloat(k) * 0.7
+            people[i].boardDelay = 0.6 + CGFloat(k) * 0.65
             people[i].boardTargetX = tram.x + (k % 2 == 0 ? -14 : 14)
             k += 1
         }
@@ -1523,7 +1578,7 @@ final class MiniTownEngine {
                 lampGlowAlpha: 0.72,
                 headlightAlpha: 0.72
             )
-        case .night, .auto:
+        case .night, .world, .real:
             return TownLighting(
                 buildingTintR: 0.10, buildingTintG: 0.12, buildingTintB: 0.18,
                 windowLightAlpha: 0.92,
@@ -3274,10 +3329,14 @@ final class MiniTownEngine {
         ctx.setLineWidth(1.2)
         ctx.strokeEllipse(in: faceRect)
 
-        // 表示する時刻を決定（自動なら実時刻、手動ならその時間帯の代表的な時刻）
+        // 表示する時刻を決定（独自時間なら街の時計、実時刻なら現在時刻、手動なら代表時刻）
         let (hourVal, minVal): (CGFloat, CGFloat) = {
             switch timeMode {
-            case .auto:
+            case .world:
+                let h = floor(worldHour)
+                let m = (worldHour - h) * 60.0
+                return (h.truncatingRemainder(dividingBy: 12), m)
+            case .real:
                 let comps = Calendar.current.dateComponents([.hour, .minute], from: Date())
                 return (CGFloat((comps.hour ?? 0) % 12), CGFloat(comps.minute ?? 0))
             case .morning: return (7, 50)

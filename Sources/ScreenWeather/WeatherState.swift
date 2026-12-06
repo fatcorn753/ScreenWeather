@@ -43,10 +43,11 @@ enum WeatherType: String, CaseIterable, Identifiable {
 }
 
 enum TownTimeMode: String, CaseIterable, Identifiable {
-    case auto = "自動"
+    case world = "独自"
+    case real = "実時"
     case morning = "朝"
     case day = "昼"
-    case evening = "夕方"
+    case evening = "夕"
     case night = "夜"
     case lateNight = "深夜"
 
@@ -158,7 +159,7 @@ final class WeatherState: ObservableObject {
         didSet { if !isInitializing { defaults.set(townEnabled, forKey: Keys.town) } }
     }
 
-    @Published var townTimeMode: TownTimeMode = .auto {
+    @Published var townTimeMode: TownTimeMode = .world {
         didSet { if !isInitializing { defaults.set(townTimeMode.rawValue, forKey: Keys.townTimeMode) } }
     }
 
