@@ -112,13 +112,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             }
             .store(in: &cancellables)
 
-        state.rainbowTrigger
-            .receive(on: RunLoop.main)
-            .sink { [weak self] in
-                self?.overlayWindows.forEach { $0.canvasView.triggerRainbow() }
-            }
-            .store(in: &cancellables)
-
         state.clearSnowTrigger
             .receive(on: RunLoop.main)
             .sink { [weak self] in
@@ -243,7 +236,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             state.focusPhase = .breakTime
             state.focusRemainingSeconds = 5 * 60
             state.weather = .off
-            state.rainbowTrigger.send()
         } else {
             enterFocusPhase()
         }

@@ -269,7 +269,7 @@ struct ControlPanelView: View {
                     }
                     .buttonStyle(.bordered)
                     .controlSize(.small)
-                    .help("休憩／集中を切り替え（虹が出ます）")
+                    .help("休憩／集中を切り替え")
 
                     Button {
                         onResetFocusTimer()

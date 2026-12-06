@@ -91,10 +91,6 @@ final class WeatherCanvasView: NSView {
         engine.triggerMeteor()
     }
 
-    func triggerRainbow() {
-        engine.triggerRainbow()
-    }
-
     func clearSnow() {
         engine.clearSnow()
     }
@@ -194,11 +190,6 @@ final class WeatherCanvasView: NSView {
             let hazeAlpha = CGFloat(state.intensity) * 0.08 * globalOpacity
             ctx.setFillColor(NSColor(calibratedWhite: 0.95, alpha: hazeAlpha).cgColor)
             ctx.fill(bounds)
-        }
-
-        // 2.5. Post-rain rainbow arc in the upper sky
-        if engine.rainbowAlpha > 0.005 {
-            drawRainbow(in: ctx, globalOpacity: globalOpacity)
         }
 
         // 3. Lightning bolts & meteors/stars
@@ -716,37 +707,6 @@ final class WeatherCanvasView: NSView {
             ctx.fillEllipse(in: CGRect(x: head.x - hr, y: head.y - hr, width: hr * 2, height: hr * 2))
         }
 
-        ctx.restoreGState()
-    }
-
-    private func drawRainbow(in ctx: CGContext, globalOpacity: CGFloat) {
-        let a = engine.rainbowAlpha * globalOpacity
-        guard a > 0.004 else { return }
-
-        let center = CGPoint(x: bounds.width * 0.5, y: bounds.height * 0.14)
-        let baseRadius = min(bounds.width * 0.44, bounds.height * 0.72)
-        let bandWidth: CGFloat = 13.0
-        let colors: [NSColor] = [
-            NSColor(calibratedRed: 1.00, green: 0.32, blue: 0.32, alpha: a),
-            NSColor(calibratedRed: 1.00, green: 0.62, blue: 0.24, alpha: a),
-            NSColor(calibratedRed: 1.00, green: 0.92, blue: 0.30, alpha: a),
-            NSColor(calibratedRed: 0.34, green: 0.88, blue: 0.46, alpha: a),
-            NSColor(calibratedRed: 0.32, green: 0.74, blue: 1.00, alpha: a),
-            NSColor(calibratedRed: 0.45, green: 0.46, blue: 0.96, alpha: a),
-            NSColor(calibratedRed: 0.72, green: 0.42, blue: 0.96, alpha: a * 0.85)
-        ]
-
-        ctx.saveGState()
-        ctx.setLineCap(.round)
-        for (idx, color) in colors.enumerated() {
-            let r = baseRadius - CGFloat(idx) * (bandWidth * 0.88)
-            guard r > 40 else { continue }
-            ctx.setStrokeColor(color.cgColor)
-            ctx.setLineWidth(bandWidth)
-            ctx.beginPath()
-            ctx.addArc(center: center, radius: r, startAngle: .pi * 0.08, endAngle: .pi * 0.92, clockwise: false)
-            ctx.strokePath()
-        }
         ctx.restoreGState()
     }
 

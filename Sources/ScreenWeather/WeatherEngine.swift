@@ -185,9 +185,6 @@ final class WeatherEngine {
     private(set) var glassDrops: [GlassDrop] = []
     private(set) var lightningBolts: [LightningBolt] = []
     private(set) var flashAlpha: CGFloat = 0
-    private(set) var rainbowAlpha: CGFloat = 0
-    private var rainbowTimer: CGFloat = 0
-    private let rainbowDuration: CGFloat = 14.0
     private var glassSpawnTimer: CGFloat = 0.5
 
     // Umbrella state & water droplets
@@ -340,10 +337,6 @@ final class WeatherEngine {
         ))
     }
 
-    func triggerRainbow() {
-        rainbowTimer = rainbowDuration
-    }
-
     func clearSnow() {
         for i in 0..<groundSnow.count {
             groundSnow[i] = 0
@@ -445,11 +438,11 @@ final class WeatherEngine {
         // 6. Update lightning
         updateLightning(dt: dt, settings: settings)
 
-        // 6.5. Update seasonal petals/leaves, fireflies, meteors, rainbow, and glass drops
+        // 6.5. Update seasonal petals/leaves, fireflies, meteors, and glass drops
         updateSeasonalParticles(dt: dt, settings: settings, areaScale: areaScale)
         updateFireflies(dt: dt, settings: settings, areaScale: areaScale)
         updateMeteors(dt: dt, settings: settings, areaScale: areaScale)
-        updateRainbowAndGlassDrops(dt: dt, settings: settings, areaScale: areaScale)
+        updateGlassDrops(dt: dt, settings: settings, areaScale: areaScale)
 
         // 7. Update miniature town
         if settings.townEnabled {
@@ -1453,28 +1446,9 @@ final class WeatherEngine {
         }
     }
 
-    // MARK: - Rainbow & Window Glass Droplets
+    // MARK: - Window Glass Droplets
 
-    private func updateRainbowAndGlassDrops(dt: CGFloat, settings: WeatherSettingsSnapshot, areaScale: CGFloat) {
-        // Rainbow fade-in, hold, fade-out
-        if rainbowTimer > 0 {
-            rainbowTimer = max(0, rainbowTimer - dt)
-            let elapsedR = rainbowDuration - rainbowTimer
-            if elapsedR < 2.2 {
-                rainbowAlpha = (elapsedR / 2.2) * 0.28
-            } else if rainbowTimer < 4.0 {
-                rainbowAlpha = (rainbowTimer / 4.0) * 0.28
-            } else {
-                rainbowAlpha = 0.28
-            }
-            // Cancel rainbow early if storm resumes
-            if settings.weather.isRainy || settings.weather.isSnowy {
-                rainbowTimer = min(rainbowTimer, 1.5)
-            }
-        } else {
-            rainbowAlpha = 0
-        }
-
+    private func updateGlassDrops(dt: CGFloat, settings: WeatherSettingsSnapshot, areaScale: CGFloat) {
         // Glass drops sticking to the screen pane during rain
         let shouldSpawnGlass = settings.weather.isRainy && settings.glassDropsEnabled && !settings.lite
         let maxDrops = Int(26 * areaScale)

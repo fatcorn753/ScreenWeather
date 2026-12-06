@@ -178,7 +178,6 @@ final class WeatherState: ObservableObject {
     // One-shot trigger events
     let lightningTrigger = PassthroughSubject<Void, Never>()
     let meteorTrigger = PassthroughSubject<Void, Never>()
-    let rainbowTrigger = PassthroughSubject<Void, Never>()
     let clearSnowTrigger = PassthroughSubject<Void, Never>()
 
     init() {
@@ -247,16 +246,12 @@ final class WeatherState: ObservableObject {
     }
 
     func applyPreset(_ type: WeatherType, disableLiveSync: Bool = true) {
-        let wasRainy = weather.isRainy
         if disableLiveSync && liveWeatherSyncEnabled {
             liveWeatherSyncEnabled = false
         }
         // 同じ天気を押し直しても、調整済みの強さ・風向きは保つ
         if type == weather { return }
         weather = type
-        if wasRainy && type == .off {
-            rainbowTrigger.send()
-        }
         switch type {
         case .off:
             break
@@ -291,11 +286,7 @@ final class WeatherState: ObservableObject {
         if weather == .off {
             weather = lastActiveWeather
         } else {
-            let wasRainy = weather.isRainy
             weather = .off
-            if wasRainy {
-                rainbowTrigger.send()
-            }
         }
     }
 
