@@ -133,6 +133,7 @@ final class WeatherCanvasView: NSView {
             glassDropsEnabled: state.glassDropsEnabled,
             townEnabled: state.townEnabled,
             townTimeMode: state.townTimeMode,
+            townVitality: CGFloat(state.effectiveTownVitality),
             snowAccumulationEnabled: state.snowAccumulationEnabled,
             lite: effectiveLite,
             chatEnabled: state.townChatEnabled,

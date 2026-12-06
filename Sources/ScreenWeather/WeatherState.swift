@@ -51,6 +51,15 @@ enum TownTimeMode: String, CaseIterable, Identifiable {
     var id: String { rawValue }
 }
 
+enum TownGrowthMode: String, CaseIterable, Identifiable {
+    case auto = "自動"
+    case quiet = "静か"
+    case cozy = "標準"
+    case lively = "にぎやか"
+
+    var id: String { rawValue }
+}
+
 enum FocusPhase: String {
     case idle = "待機中"
     case focus = "集中中"
@@ -77,6 +86,9 @@ final class WeatherState: ObservableObject {
         static let townSeasonal = "sw.townSeasonal"
         static let town = "sw.town"
         static let townTimeMode = "sw.townTimeMode"
+        static let townGrowthMode = "sw.townGrowthMode"
+        static let townGrowthProgress = "sw.townGrowthProgress"
+        static let townLastActiveTimestamp = "sw.townLastActiveTimestamp"
         static let snowAccumulation = "sw.snowAccumulation"
         static let liveWeatherSync = "sw.liveWeatherSync"
     }
@@ -158,6 +170,31 @@ final class WeatherState: ObservableObject {
 
     @Published var townTimeMode: TownTimeMode = .auto {
         didSet { if !isInitializing { defaults.set(townTimeMode.rawValue, forKey: Keys.townTimeMode) } }
+    }
+
+    @Published var townGrowthMode: TownGrowthMode = .auto {
+        didSet { if !isInitializing { defaults.set(townGrowthMode.rawValue, forKey: Keys.townGrowthMode) } }
+    }
+
+    /// 0.0 (静かな町) ... 0.5 (暮らしの街) ... 1.0 (にぎやかな街)
+    @Published var townGrowthProgress: Double = 0.45 {
+        didSet { if !isInitializing { defaults.set(townGrowthProgress, forKey: Keys.townGrowthProgress) } }
+    }
+
+    var effectiveTownVitality: Double {
+        switch townGrowthMode {
+        case .auto: return townGrowthProgress
+        case .quiet: return 0.15
+        case .cozy: return 0.50
+        case .lively: return 0.92
+        }
+    }
+
+    var townStageLabel: String {
+        let v = effectiveTownVitality
+        if v < 0.35 { return "静かな町" }
+        if v < 0.72 { return "暮らしの街" }
+        return "にぎやかな街"
     }
 
     @Published var snowAccumulationEnabled: Bool = true {
@@ -243,6 +280,13 @@ final class WeatherState: ObservableObject {
         if let rawMode = defaults.string(forKey: Keys.townTimeMode), let mode = TownTimeMode(rawValue: rawMode) {
             townTimeMode = mode
         }
+        if let rawGrowth = defaults.string(forKey: Keys.townGrowthMode), let gm = TownGrowthMode(rawValue: rawGrowth) {
+            townGrowthMode = gm
+        }
+        if defaults.object(forKey: Keys.townGrowthProgress) != nil {
+            townGrowthProgress = max(0.0, min(1.0, defaults.double(forKey: Keys.townGrowthProgress)))
+        }
+        applyIdleTownSettling()
         if defaults.object(forKey: Keys.snowAccumulation) != nil {
             snowAccumulationEnabled = defaults.bool(forKey: Keys.snowAccumulation)
         }
@@ -308,6 +352,26 @@ final class WeatherState: ObservableObject {
         let m = focusRemainingSeconds / 60
         let s = focusRemainingSeconds % 60
         return String(format: "%02d:%02d", m, s)
+    }
+
+    /// 集中完了や利用時間に応じて街を少しずつ育てる
+    func addTownGrowth(_ delta: Double) {
+        townGrowthProgress = max(0.15, min(1.0, townGrowthProgress + delta))
+        defaults.set(Date().timeIntervalSince1970, forKey: Keys.townLastActiveTimestamp)
+    }
+
+    /// しばらく使わなかった日は荒廃させず、穏やかに静かな町へ落ち着かせる
+    private func applyIdleTownSettling() {
+        let now = Date().timeIntervalSince1970
+        let last = defaults.double(forKey: Keys.townLastActiveTimestamp)
+        if last > 0 {
+            let daysAway = (now - last) / 86400.0
+            if daysAway >= 3.0 {
+                let settle = min(0.35, (daysAway - 2.0) * 0.06)
+                townGrowthProgress = max(0.20, townGrowthProgress - settle)
+            }
+        }
+        defaults.set(now, forKey: Keys.townLastActiveTimestamp)
     }
 
     func refreshLaunchAtLoginStatus() {

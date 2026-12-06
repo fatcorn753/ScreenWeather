@@ -13,6 +13,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var hotKey: GlobalHotKey?
     private var liveWeatherTimer: Timer?
     private var focusTimer: Timer?
+    private var townGrowthTimer: Timer?
     private var focusWeatherBeforeBreak: WeatherType = .rain
 
     func applicationDidFinishLaunching(_ notification: Notification) {
@@ -22,6 +23,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         setupOverlays()
         setupObservers()
         setupHotKey()
+        startTownGrowthTimer()
 
         if state.liveWeatherSyncEnabled {
             startLiveWeatherSync()
@@ -31,6 +33,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationWillTerminate(_ notification: Notification) {
         liveWeatherTimer?.invalidate()
         focusTimer?.invalidate()
+        townGrowthTimer?.invalidate()
         tearDownOverlays()
     }
 
@@ -236,7 +239,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     private func advanceFocusPhase() {
         if state.focusPhase == .focus || state.focusPhase == .idle {
-            // Switch to break: clear the rain and show a rainbow!
+            // Switch to break: clear the rain, show a rainbow, and gently grow the town!
+            if state.focusPhase == .focus {
+                state.addTownGrowth(0.08)
+            }
             if state.weather != .off {
                 focusWeatherBeforeBreak = state.weather
             }
@@ -248,6 +254,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             enterFocusPhase()
         }
         updateStatusIcon(for: state.weather)
+    }
+
+    private func startTownGrowthTimer() {
+        townGrowthTimer?.invalidate()
+        // Every 10 minutes of active use, gently nudge the town forward
+        let timer = Timer(timeInterval: 600, repeats: true) { [weak self] _ in
+            Task { @MainActor in
+                self?.state.addTownGrowth(0.015)
+            }
+        }
+        RunLoop.main.add(timer, forMode: .common)
+        townGrowthTimer = timer
     }
 
     private func startFocusTick() {
