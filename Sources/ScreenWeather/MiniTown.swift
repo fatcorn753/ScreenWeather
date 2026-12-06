@@ -15,6 +15,11 @@ struct TownWindow {
     var warmth: CGFloat   // 0 = warm amber, 1 = soft yellow-white
 }
 
+enum ShopKind {
+    case cafe
+    case bookstore
+}
+
 struct TownBuilding {
     let x: CGFloat
     let width: CGFloat
@@ -41,8 +46,9 @@ struct TownBuilding {
     var laundryIsRetrieving: Bool = false
     var laundryHues: [CGFloat] = []
     var laundrySeed: CGFloat = 0
-    // (6) 1階の小さなお店(カフェ/パン屋)
+    // (6) 1階の小さなお店(カフェ / 本屋)
     var hasShop: Bool = false
+    var shopKind: ShopKind = .cafe
     var shopAwningHue: CGFloat = 0.02
     var shopDoorOffset: CGFloat = 10
     var shopDoorOpen: CGFloat = 0
@@ -1372,21 +1378,23 @@ final class MiniTownEngine {
             }
         }
 
-        // 1階の小さなお店(カフェ・パン屋を1〜2軒)
+        // 1階の小さなお店(カフェ1軒 + 本屋さん1軒)
         let shopCandidates = buildings.indices.filter { idx in
             let b = buildings[idx]
             return b.depthLayer == 1 && b.width >= 48 && b.height >= 36 && b.x > 40 && (b.x + b.width) < (width - 40)
         }.shuffled()
-        let awningHues: [CGFloat] = [0.02, 0.36, 0.09, 0.58] // 暖色系レンガ赤・深緑・マスタード・紺
+        let awningHues: [CGFloat] = [0.02, 0.38] // カフェ: レンガ赤系 / 本屋: 落ち着いた深緑系
         var placedShopXs: [CGFloat] = []
         for idx in shopCandidates {
-            guard placedShopXs.count < (width > 900 ? 2 : 1) else { break }
+            guard placedShopXs.count < 2 else { break }
             let cx = buildings[idx].x + buildings[idx].width * 0.5
-            if placedShopXs.contains(where: { abs($0 - cx) < 220 }) { continue }
+            if placedShopXs.contains(where: { abs($0 - cx) < 170 }) { continue }
+            let isBookstore = (placedShopXs.count == 1)
             buildings[idx].hasShop = true
+            buildings[idx].shopKind = isBookstore ? .bookstore : .cafe
             buildings[idx].shopAwningHue = awningHues[placedShopXs.count % awningHues.count]
             buildings[idx].shopDoorOffset = buildings[idx].width - 10.5
-            buildings[idx].shopResidentGuests = placedShopXs.isEmpty ? 2 : 1
+            buildings[idx].shopResidentGuests = isBookstore ? 1 : 2
             buildings[idx].shopCafePhase = CGFloat.random(in: 0...(2 * .pi))
             buildings[idx].shopResidentTimer = CGFloat.random(in: 18...34)
             placedShopXs.append(cx)
@@ -3039,43 +3047,87 @@ final class MiniTownEngine {
             ctx.setFillColor(NSColor(calibratedRed: 1.0, green: 0.86, blue: 0.56, alpha: (0.50 + 0.44 * warmGlow) * alpha).cgColor)
             ctx.fill(winRect)
 
-            // 窓の中をクリップして「テーブル＋カフェで飲んでいる/話しているシルエット」を描画
+            // 窓の中をクリップしてカフェ客 or 本屋の立ち読み客を描画
             ctx.saveGState()
             ctx.clip(to: winRect)
             ctx.setLineCap(.round)
             ctx.setLineJoin(.round)
 
             let totalGuests = min(2, b.shopResidentGuests + inShopCount)
-            let tableX = winLeft + winW * 0.5
-            let tableTopY = winY + 4.4
             let silColor = NSColor(calibratedRed: 0.24, green: 0.15, blue: 0.11, alpha: alpha * 0.88).cgColor
-            let cupColor = NSColor(calibratedRed: 0.98, green: 0.96, blue: 0.92, alpha: alpha * 0.94).cgColor
-
-            // カフェテーブル
-            ctx.setFillColor(NSColor(calibratedRed: 0.36, green: 0.22, blue: 0.14, alpha: alpha * 0.88).cgColor)
-            ctx.fill(CGRect(x: tableX - 5.2, y: tableTopY - 1.1, width: 10.4, height: 1.2))
-            ctx.fill(CGRect(x: tableX - 0.6, y: winY, width: 1.2, height: tableTopY - winY - 1.0))
-
             let phase = b.shopCafePhase
-            if totalGuests >= 1 {
-                let gx = tableX - 5.6
-                let sipping = max(0, sin(phase * 0.72) - 0.55) / 0.45
-                let nodding = totalGuests >= 2 ? max(0, sin(phase * 3.4)) * 0.65 : 0
-                drawCafeGuest(
-                    seatX: gx, tableTopY: tableTopY, winBottomY: winY,
-                    facing: 1, sip: sipping, nod: nodding,
-                    phase: phase, silColor: silColor, cupColor: cupColor, alpha: alpha, in: ctx
-                )
-            }
-            if totalGuests >= 2 && winW >= 20 {
-                let gx = tableX + 5.6
-                let sipping = max(0, sin(phase * 0.68 + 2.6) - 0.58) / 0.42
-                let nodding = max(0, sin(phase * 3.4 + .pi)) * 0.65
-                drawCafeGuest(
-                    seatX: gx, tableTopY: tableTopY, winBottomY: winY,
-                    facing: -1, sip: sipping, nod: nodding,
-                    phase: phase + 1.4, silColor: silColor, cupColor: cupColor, alpha: alpha, in: ctx
-                )
+
+            if b.shopKind == .bookstore {
+                // 2段の木製本棚＋色とりどりの背表紙の本
+                let shelfColor = NSColor(calibratedRed: 0.40, green: 0.25, blue: 0.14, alpha: alpha * 0.78).cgColor
+                let bookHues: [CGFloat] = [0.02, 0.09, 0.15, 0.34, 0.56, 0.62, 0.85]
+                for row in 0..<2 {
+                    let sy = winY + 2.8 + CGFloat(row) * 4.8
+                    ctx.setFillColor(shelfColor)
+                    ctx.fill(CGRect(x: winLeft + 1.0, y: sy, width: winW - 2.0, height: 0.9))
+
+                    var bx = winLeft + 1.6
+                    var bi = row * 5
+                    while bx < winLeft + winW - 2.6 {
+                        let bw: CGFloat = (bi % 3 == 0) ? 1.8 : 1.3
+                        let bh: CGFloat = (bi % 2 == 0) ? 3.4 : 2.9
+                        ctx.setFillColor(NSColor(
+                            calibratedHue: bookHues[bi % bookHues.count],
+                            saturation: 0.52,
+                            brightness: 0.72,
+                            alpha: alpha * 0.72
+                        ).cgColor)
+                        ctx.fill(CGRect(x: bx, y: sy + 0.9, width: bw, height: bh))
+                        bx += bw + 0.45
+                        bi += 1
+                    }
+                }
+
+                // 窓越しに立ち読みしているシルエット（1〜2人）
+                if totalGuests >= 1 {
+                    let rx = winLeft + winW * (totalGuests >= 2 ? 0.34 : 0.48)
+                    drawBookstoreBrowser(
+                        x: rx, winBottomY: winY, facing: 1,
+                        phase: phase, silColor: silColor, alpha: alpha, in: ctx
+                    )
+                }
+                if totalGuests >= 2 && winW >= 20 {
+                    let rx = winLeft + winW * 0.72
+                    drawBookstoreBrowser(
+                        x: rx, winBottomY: winY, facing: -1,
+                        phase: phase + 2.1, silColor: silColor, alpha: alpha, in: ctx
+                    )
+                }
+            } else {
+                let tableX = winLeft + winW * 0.5
+                let tableTopY = winY + 4.4
+                let cupColor = NSColor(calibratedRed: 0.98, green: 0.96, blue: 0.92, alpha: alpha * 0.94).cgColor
+
+                // カフェテーブル
+                ctx.setFillColor(NSColor(calibratedRed: 0.36, green: 0.22, blue: 0.14, alpha: alpha * 0.88).cgColor)
+                ctx.fill(CGRect(x: tableX - 5.2, y: tableTopY - 1.1, width: 10.4, height: 1.2))
+                ctx.fill(CGRect(x: tableX - 0.6, y: winY, width: 1.2, height: tableTopY - winY - 1.0))
+
+                if totalGuests >= 1 {
+                    let gx = tableX - 5.6
+                    let sipping = max(0, sin(phase * 0.72) - 0.55) / 0.45
+                    let nodding = totalGuests >= 2 ? max(0, sin(phase * 3.4)) * 0.65 : 0
+                    drawCafeGuest(
+                        seatX: gx, tableTopY: tableTopY, winBottomY: winY,
+                        facing: 1, sip: sipping, nod: nodding,
+                        phase: phase, silColor: silColor, cupColor: cupColor, alpha: alpha, in: ctx
+                    )
+                }
+                if totalGuests >= 2 && winW >= 20 {
+                    let gx = tableX + 5.6
+                    let sipping = max(0, sin(phase * 0.68 + 2.6) - 0.58) / 0.42
+                    let nodding = max(0, sin(phase * 3.4 + .pi)) * 0.65
+                    drawCafeGuest(
+                        seatX: gx, tableTopY: tableTopY, winBottomY: winY,
+                        facing: -1, sip: sipping, nod: nodding,
+                        phase: phase + 1.4, silColor: silColor, cupColor: cupColor, alpha: alpha, in: ctx
+                    )
+                }
             }
 
             // ガラス窓の淡い斜め反射ライン
@@ -3215,6 +3267,65 @@ final class MiniTownEngine {
             ctx.beginPath()
             ctx.move(to: CGPoint(x: cupX, y: cupY + 1.2))
             ctx.addQuadCurve(to: CGPoint(x: cupX + sway, y: cupY + 3.4), control: CGPoint(x: cupX - sway, y: cupY + 2.3))
+            ctx.strokePath()
+        }
+    }
+
+    /// 本屋の窓越しに開いた本を持って立ち読みするシルエット（ときどきページをめくる）
+    private func drawBookstoreBrowser(
+        x: CGFloat,
+        winBottomY: CGFloat,
+        facing dir: CGFloat,
+        phase: CGFloat,
+        silColor: CGColor,
+        alpha: CGFloat,
+        in ctx: CGContext
+    ) {
+        let shoulderY = winBottomY + 7.6
+        let pageTurn = max(0, sin(phase * 0.85) - 0.72) / 0.28 // ときどきページをめくる (0...1)
+        let headX = x + dir * 0.55
+        let headY = shoulderY + 2.2 - sin(phase * 0.45) * 0.25
+
+        // 立っている体
+        ctx.setFillColor(silColor)
+        let body = CGMutablePath()
+        body.move(to: CGPoint(x: x - 1.7, y: shoulderY))
+        body.addLine(to: CGPoint(x: x + 1.7, y: shoulderY))
+        body.addLine(to: CGPoint(x: x + 2.1, y: winBottomY))
+        body.addLine(to: CGPoint(x: x - 2.1, y: winBottomY))
+        body.closeSubpath()
+        ctx.addPath(body)
+        ctx.fillPath()
+
+        // 少しうつむいた頭
+        let hr: CGFloat = 1.8
+        ctx.fillEllipse(in: CGRect(x: headX - hr, y: headY - hr, width: hr * 2, height: hr * 2))
+
+        // 本を持つ腕
+        let bookX = x + dir * 2.8
+        let bookY = shoulderY - 1.6
+        ctx.setStrokeColor(silColor)
+        ctx.setLineWidth(1.0)
+        ctx.beginPath()
+        ctx.move(to: CGPoint(x: x + dir * 0.8, y: shoulderY - 0.8))
+        ctx.addLine(to: CGPoint(x: bookX - dir * 0.4, y: bookY - 0.3 + pageTurn * 0.9))
+        ctx.strokePath()
+
+        // 開いた白い本（小さなV字シルエット＋ページめくり）
+        ctx.setStrokeColor(NSColor(calibratedRed: 0.98, green: 0.97, blue: 0.92, alpha: alpha * 0.95).cgColor)
+        ctx.setLineWidth(1.15)
+        ctx.beginPath()
+        ctx.move(to: CGPoint(x: bookX - 1.6, y: bookY + 0.8))
+        ctx.addLine(to: CGPoint(x: bookX, y: bookY))
+        ctx.addLine(to: CGPoint(x: bookX + 1.6, y: bookY + 0.8))
+        ctx.strokePath()
+
+        // ページをめくる一瞬の白いページ弧
+        if pageTurn > 0.1 {
+            ctx.setLineWidth(0.75)
+            ctx.beginPath()
+            ctx.move(to: CGPoint(x: bookX, y: bookY + 0.1))
+            ctx.addLine(to: CGPoint(x: bookX - dir * (1.2 - pageTurn * 2.2), y: bookY + 1.5))
             ctx.strokePath()
         }
     }
