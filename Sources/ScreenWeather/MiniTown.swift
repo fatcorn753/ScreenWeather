@@ -1612,6 +1612,10 @@ final class MiniTownEngine {
 
         ctx.saveGState()
 
+        // 0. 時間連動の地平線グロー・太陽・月（画面下部に控えめに溶ける空）
+        let displayHour = currentDisplayHour(for: timeMode)
+        drawSkyAndCelestial(hour: displayHour, weather: weather, in: ctx, alpha: alpha)
+
         // 1〜4. 建物・煙突・木・街灯(静的レイヤー。変化があったときだけ再生成)
         var hasher = Hasher()
         hasher.combine(staticVersion)
@@ -3329,23 +3333,10 @@ final class MiniTownEngine {
         ctx.setLineWidth(1.2)
         ctx.strokeEllipse(in: faceRect)
 
-        // 表示する時刻を決定（独自時間なら街の時計、実時刻なら現在時刻、手動なら代表時刻）
-        let (hourVal, minVal): (CGFloat, CGFloat) = {
-            switch timeMode {
-            case .world:
-                let h = floor(worldHour)
-                let m = (worldHour - h) * 60.0
-                return (h.truncatingRemainder(dividingBy: 12), m)
-            case .real:
-                let comps = Calendar.current.dateComponents([.hour, .minute], from: Date())
-                return (CGFloat((comps.hour ?? 0) % 12), CGFloat(comps.minute ?? 0))
-            case .morning: return (7, 50)
-            case .day: return (13, 15)
-            case .evening: return (17, 40)
-            case .night: return (21, 10)
-            case .lateNight: return (1, 30)
-            }
-        }()
+        // 表示する時刻を決定（太陽・月と完全同期）
+        let h = currentDisplayHour(for: timeMode)
+        let hourVal = floor(h).truncatingRemainder(dividingBy: 12)
+        let minVal = (h - floor(h)) * 60.0
 
         let minAngle = (.pi * 0.5) - (minVal / 60.0) * (2 * .pi)
         let hourAngle = (.pi * 0.5) - ((hourVal + minVal / 60.0) / 12.0) * (2 * .pi)
@@ -3364,5 +3355,133 @@ final class MiniTownEngine {
         ctx.strokePath()
 
         ctx.restoreGState()
+    }
+
+    private func currentDisplayHour(for mode: TownTimeMode) -> CGFloat {
+        switch mode {
+        case .world:
+            return worldHour
+        case .real:
+            let comps = Calendar.current.dateComponents([.hour, .minute], from: Date())
+            return CGFloat(comps.hour ?? 12) + CGFloat(comps.minute ?? 0) / 60.0
+        case .morning: return 7.45
+        case .day: return 13.25
+        case .evening: return 17.65
+        case .night: return 21.2
+        case .lateNight: return 1.5
+        }
+    }
+
+    /// 街の背後に広がる控えめな地平線グローと、時刻に合わせて弧を描く太陽・月
+    private func drawSkyAndCelestial(hour: CGFloat, weather: WeatherType, in ctx: CGContext, alpha: CGFloat) {
+        let cs = CGColorSpaceCreateDeviceRGB()
+        let overcastDim: CGFloat = {
+            switch weather {
+            case .thunderstorm, .blizzard: return 0.35
+            case .rain, .snow: return 0.58
+            default: return 1.0
+            }
+        }()
+
+        // 1. 地平線の淡い空グラデーション（下端 0pt → 高さ 165pt で完全に透明へ溶ける）
+        let skyColor: NSColor
+        if hour >= 5.5 && hour < 8.5 {
+            // 朝焼け（ピーチ〜温かなゴールド）
+            let t = sin(((hour - 5.5) / 3.0) * .pi)
+            skyColor = NSColor(calibratedRed: 1.0, green: 0.72 + 0.14 * (1 - t), blue: 0.48 + 0.25 * (1 - t), alpha: (0.12 + 0.10 * t) * overcastDim * alpha)
+        } else if hour >= 8.5 && hour < 15.5 {
+            // 昼（爽やかな淡いスカイブルー）
+            skyColor = NSColor(calibratedRed: 0.56, green: 0.80, blue: 1.0, alpha: 0.11 * overcastDim * alpha)
+        } else if hour >= 15.5 && hour < 19.2 {
+            // 夕焼け（オレンジ〜ローズピンク）
+            let t = sin(((hour - 15.5) / 3.7) * .pi)
+            skyColor = NSColor(calibratedRed: 1.0, green: 0.48 + 0.14 * (1 - t), blue: 0.32 + 0.18 * t, alpha: (0.13 + 0.13 * t) * overcastDim * alpha)
+        } else {
+            // 夜・深夜（深い藍色）
+            skyColor = NSColor(calibratedRed: 0.08, green: 0.14, blue: 0.30, alpha: 0.15 * alpha)
+        }
+
+        let horizonH: CGFloat = 165
+        let skyColors = [
+            skyColor.cgColor,
+            skyColor.withAlphaComponent(skyColor.alphaComponent * 0.35).cgColor,
+            skyColor.withAlphaComponent(0.0).cgColor
+        ] as CFArray
+        if let grad = CGGradient(colorsSpace: cs, colors: skyColors, locations: [0.0, 0.45, 1.0]) {
+            ctx.drawLinearGradient(
+                grad,
+                start: CGPoint(x: size.width * 0.5, y: 0),
+                end: CGPoint(x: size.width * 0.5, y: horizonH),
+                options: []
+            )
+        }
+
+        // 2. 太陽（5:30 〜 18:45）
+        if hour >= 5.5 && hour <= 18.75 {
+            let p = (hour - 5.5) / (18.75 - 5.5) // 0.0 (東) ... 0.5 (正午) ... 1.0 (西)
+            let sunX = size.width * (0.08 + 0.84 * p)
+            let elevation = sin(p * .pi)         // 0 ... 1 ... 0
+            let sunY = 48.0 + elevation * 135.0
+            let sunCenter = CGPoint(x: sunX, y: sunY)
+
+            // 朝・夕は大きく温かなオレンジ、昼は少し白っぽい明るい太陽
+            let lowSun = 1.0 - elevation
+            let sunR: CGFloat = 11.5 + lowSun * 3.5
+            let glowR: CGFloat = 52.0 + lowSun * 22.0
+            let sunVis = min(1.0, elevation * 3.5 + 0.15) * overcastDim * alpha
+
+            let coreColor = NSColor(
+                calibratedRed: 1.0,
+                green: 0.94 - lowSun * 0.24,
+                blue: 0.78 - lowSun * 0.42,
+                alpha: 0.88 * sunVis
+            )
+            let haloColor = NSColor(
+                calibratedRed: 1.0,
+                green: 0.84 - lowSun * 0.28,
+                blue: 0.52 - lowSun * 0.28,
+                alpha: 0.32 * sunVis
+            )
+
+            // 柔らかい太陽の光暈
+            let sunGlow = [
+                haloColor.cgColor,
+                haloColor.withAlphaComponent(haloColor.alphaComponent * 0.35).cgColor,
+                haloColor.withAlphaComponent(0.0).cgColor
+            ] as CFArray
+            if let grad = CGGradient(colorsSpace: cs, colors: sunGlow, locations: [0.0, 0.45, 1.0]) {
+                ctx.drawRadialGradient(grad, startCenter: sunCenter, startRadius: sunR * 0.5, endCenter: sunCenter, endRadius: glowR, options: [])
+            }
+
+            // 太陽本体
+            ctx.setFillColor(coreColor.cgColor)
+            ctx.fillEllipse(in: CGRect(x: sunX - sunR, y: sunY - sunR, width: sunR * 2, height: sunR * 2))
+        }
+
+        // 3. 月（19:00 〜 翌 5:15）
+        let isNightSky = hour >= 19.0 || hour <= 5.25
+        if isNightSky {
+            let nightHours = hour >= 19.0 ? (hour - 19.0) : (hour + 5.0)
+            let p = max(0, min(1, nightHours / 10.25))
+            let moonX = size.width * (0.12 + 0.76 * p)
+            let elevation = sin(p * .pi)
+            let moonY = 58.0 + elevation * 120.0
+            let moonCenter = CGPoint(x: moonX, y: moonY)
+            let moonR: CGFloat = 9.5
+            let moonVis = min(1.0, elevation * 3.2 + 0.15) * overcastDim * alpha
+
+            // 淡い月明かりのハロー
+            let moonGlow = [
+                NSColor(calibratedRed: 0.86, green: 0.92, blue: 1.0, alpha: 0.26 * moonVis).cgColor,
+                NSColor(calibratedRed: 0.80, green: 0.88, blue: 1.0, alpha: 0.0).cgColor
+            ] as CFArray
+            if let grad = CGGradient(colorsSpace: cs, colors: moonGlow, locations: [0.0, 1.0]) {
+                ctx.drawRadialGradient(grad, startCenter: moonCenter, startRadius: moonR * 0.6, endCenter: moonCenter, endRadius: 36, options: [])
+            }
+
+            // 優しいクリーム色の月
+            ctx.setFillColor(NSColor(calibratedRed: 0.98, green: 0.96, blue: 0.86, alpha: 0.88 * moonVis).cgColor)
+            ctx.fillEllipse(in: CGRect(x: moonX - moonR, y: moonY - moonR, width: moonR * 2, height: moonR * 2))
+        }
     }
 }
