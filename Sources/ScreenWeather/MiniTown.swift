@@ -360,13 +360,6 @@ final class MiniTownEngine {
             if underMouseUmbrella {
                 p.shelteredAmount = min(1.0, p.shelteredAmount + dt * 4.5)
                 p.heartPhase += dt * 3.8
-                // Gently walk closer to the center under the user's umbrella
-                let diffX = umbrella.position.x - p.x
-                if abs(diffX) > 10 {
-                    p.direction = diffX >= 0 ? 1 : -1
-                    p.x += p.direction * 22 * dt
-                    p.walkPhase += dt * 7.0
-                }
             } else {
                 p.shelteredAmount = max(0.0, p.shelteredAmount - dt * 2.5)
             }
@@ -383,21 +376,7 @@ final class MiniTownEngine {
                 p.startledTimer = max(0, p.startledTimer - dt)
             }
 
-            if underMouseUmbrella {
-                // Pause happily under the user's umbrella
-                p.pauseTimer = 0.25
-                p.buildingSnowmanID = nil
-                p.isShoveling = false
-                if p.chatPartnerID != nil {
-                    p.chatPartnerID = nil
-                    p.chatCooldown = 14
-                }
-                p.stopIndex = nil
-                p.isSweeping = false
-                p.sweepPileID = nil
-                p.picnicID = nil
-                p.isSitting = false
-            } else if p.isRiding {
+            if p.isRiding {
                 p.standing = true
             } else if p.isBoarding {
                 if !tram.isDwelling {
