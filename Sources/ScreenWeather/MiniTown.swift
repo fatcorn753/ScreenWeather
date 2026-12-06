@@ -214,6 +214,19 @@ struct PicnicSpot {
     var hue: CGFloat
 }
 
+struct TownPuddle {
+    let x: CGFloat
+    let width: CGFloat
+    let hasWarmReflection: Bool
+}
+
+struct PuddleRipple {
+    let x: CGFloat
+    let maxRadius: CGFloat
+    var life: CGFloat
+    var maxLife: CGFloat
+}
+
 final class MiniTownEngine {
     private(set) var size: CGSize = .zero
     private(set) var buildings: [TownBuilding] = []
@@ -228,6 +241,10 @@ final class MiniTownEngine {
     private(set) var smoke: [SmokePuff] = []
     private(set) var leafPiles: [LeafPile] = []
     private(set) var picnics: [PicnicSpot] = []
+    private(set) var puddles: [TownPuddle] = []
+    private(set) var ripples: [PuddleRipple] = []
+    private var puddleAmount: CGFloat = 0
+    private var rippleTimer: CGFloat = 0.25
     private var clock: CGFloat = 0
     private var windNow: CGFloat = 0
     private var picnicCooldown: CGFloat = 3.0
@@ -727,6 +744,9 @@ final class MiniTownEngine {
         // 3.45. 屋根の上: 煙突の煙・洗濯物
         updateRooftopLife(dt: dt, settings: settings)
 
+        // 3.48. 雨の日の水たまり＆波紋
+        updatePuddles(dt: dt, settings: settings)
+
         // 3.5. Update snowmen melting & cooldown
         if isSnowing {
             snowmanSpawnCooldown = max(0, snowmanSpawnCooldown - dt)
@@ -1210,6 +1230,55 @@ final class MiniTownEngine {
         }
     }
 
+    private func updatePuddles(dt: CGFloat, settings: WeatherSettingsSnapshot) {
+        let isRainy = settings.weather.isRainy
+        if isRainy {
+            puddleAmount = min(1.0, puddleAmount + dt * (0.14 + settings.intensity * 0.16))
+        } else {
+            puddleAmount = max(0.0, puddleAmount - dt * (settings.weather.isSnowy ? 0.22 : 0.08))
+        }
+
+        // 雨粒が水たまりに落ちて波紋を生む
+        if isRainy && puddleAmount > 0.2 && !puddles.isEmpty {
+            rippleTimer -= dt * (0.7 + settings.intensity * 1.4)
+            if rippleTimer <= 0 {
+                rippleTimer = CGFloat.random(in: 0.16...0.45)
+                if let p = puddles.randomElement(), ripples.count < 28 {
+                    let rx = p.x + CGFloat.random(in: -(p.width * 0.38)...(p.width * 0.38))
+                    ripples.append(PuddleRipple(
+                        x: rx,
+                        maxRadius: CGFloat.random(in: 4.5...8.5),
+                        life: 0,
+                        maxLife: CGFloat.random(in: 0.55...0.95)
+                    ))
+                }
+            }
+        }
+
+        // 歩行者が水たまりを踏んだときも小さな波紋
+        if puddleAmount > 0.35 && !puddles.isEmpty && ripples.count < 28 {
+            for person in people where !person.isOffDuty && !person.standing && !person.isRiding && !person.isInShop {
+                if CGFloat.random(in: 0...1) < dt * 2.2 {
+                    if let p = puddles.first(where: { abs($0.x - person.x) < $0.width * 0.42 }) {
+                        ripples.append(PuddleRipple(
+                            x: max(p.x - p.width * 0.4, min(p.x + p.width * 0.4, person.x)),
+                            maxRadius: 5.5,
+                            life: 0,
+                            maxLife: 0.55
+                        ))
+                    }
+                }
+            }
+        }
+
+        for i in stride(from: ripples.count - 1, through: 0, by: -1) {
+            ripples[i].life += dt
+            if ripples[i].life >= ripples[i].maxLife {
+                ripples.remove(at: i)
+            }
+        }
+    }
+
     // MARK: - Procedural Town Generation
 
     private func generateTown(width: CGFloat) {
@@ -1225,6 +1294,8 @@ final class MiniTownEngine {
         smoke.removeAll()
         leafPiles.removeAll()
         picnics.removeAll()
+        puddles.removeAll()
+        ripples.removeAll()
         tram = TownTram(x: -120, direction: 1, speed: 52, length: 68, height: 18, active: false, cooldown: 5.0)
 
         // Background skyline layer (softer, slightly taller silhouettes)
@@ -1321,30 +1392,65 @@ final class MiniTownEngine {
             placedShopXs.append(cx)
         }
 
-        // 路面電車の電停(1〜2か所、木と重ならない位置に調整)
+        // 路面電車の電停(1〜2か所、木やカフェのドアと重ならない位置に調整)
         if width > 520 {
             let preferred: [CGFloat] = width > 900 ? [width * 0.30, width * 0.72] : [width * 0.36]
             for baseX in preferred {
                 var sx = baseX
-                for tree in trees where abs(tree.x - sx) < 28 {
-                    sx += (sx < width * 0.5 ? 32 : -32)
+                for _ in 0..<4 {
+                    var nudged = false
+                    for tree in trees where abs(tree.x - sx) < 30 {
+                        sx += (sx < width * 0.5 ? 34 : -34)
+                        nudged = true
+                    }
+                    for b in buildings where b.hasShop && abs((b.x + b.shopDoorOffset) - sx) < 34 {
+                        sx += (sx < width * 0.5 ? 38 : -38)
+                        nudged = true
+                    }
+                    if !nudged { break }
                 }
-                sx = max(48, min(width - 48, sx))
-                stops.append(TramStop(x: sx))
+                sx = max(54, min(width - 54, sx))
+                if !stops.contains(where: { abs($0.x - sx) < 160 }) {
+                    stops.append(TramStop(x: sx))
+                }
             }
         }
 
-        // 街角のレトロなポール時計(木や電停と重ならない位置に1基)
+        // 街角のレトロなポール時計(木・電停・カフェのドアと重ならない位置に1基)
         var clkX = width * 0.52
-        for stop in stops where abs(stop.x - clkX) < 42 { clkX += 46 }
-        for tree in trees where abs(tree.x - clkX) < 26 { clkX += 30 }
+        for _ in 0..<5 {
+            var nudged = false
+            for stop in stops where abs(stop.x - clkX) < 46 { clkX += 48; nudged = true }
+            for tree in trees where abs(tree.x - clkX) < 28 { clkX += 32; nudged = true }
+            for b in buildings where b.hasShop && abs((b.x + b.shopDoorOffset) - clkX) < 28 { clkX += 32; nudged = true }
+            if !nudged { break }
+        }
         streetClockX = max(55, min(width - 55, clkX))
 
-        // Street lamps spaced nicely along the sidewalk
-        var lx: CGFloat = CGFloat.random(in: 60...110)
-        while lx < width - 50 {
-            lamps.append(StreetLamp(x: lx, height: CGFloat.random(in: 32...38)))
-            lx += CGFloat.random(in: 155...230)
+        // Street lamps spaced nicely along the sidewalk (avoid crowding stops/clock/trees)
+        var lx: CGFloat = CGFloat.random(in: 65...110)
+        while lx < width - 55 {
+            let crowded = stops.contains(where: { abs($0.x - lx) < 34 })
+                || abs(streetClockX - lx) < 28
+                || trees.contains(where: { abs($0.x - lx) < 18 })
+            if !crowded {
+                lamps.append(StreetLamp(x: lx, height: CGFloat.random(in: 32...38)))
+            }
+            lx += CGFloat.random(in: 160...235)
+        }
+
+        // 雨の日の水たまり候補（2〜3か所、街灯やカフェの近くには温かい反射が付く）
+        let puddleCount = width > 900 ? 3 : 2
+        for idx in 0..<puddleCount {
+            let base = width * (CGFloat(idx) + 0.5) / CGFloat(puddleCount)
+            let px = max(60, min(width - 60, base + CGFloat.random(in: -70...70)))
+            let nearLight = lamps.contains(where: { abs($0.x - px) < 55 })
+                || buildings.contains(where: { $0.hasShop && abs(($0.x + $0.width * 0.5) - px) < 55 })
+            puddles.append(TownPuddle(
+                x: px,
+                width: CGFloat.random(in: 28...44),
+                hasWarmReflection: nearLight
+            ))
         }
 
         // Mini pedestrians (朝・夕のラッシュも余裕を持って表現できる人数プール)
@@ -1569,7 +1675,21 @@ final class MiniTownEngine {
             ) {
                 lctx.scaleBy(x: scale, y: scale)
                 for b in buildings where b.depthLayer == 0 {
-                    drawBuilding(b, in: lctx, alpha: alpha * 0.62, lighting: lighting)
+                    drawBuilding(b, in: lctx, alpha: alpha * 0.56, lighting: lighting)
+                }
+                // 空気遠近ヴェール（背景と前景の奥行きを柔らかく分離）
+                let hazeColor = NSColor(
+                    calibratedRed: lighting.buildingTintR * 0.65 + 0.16,
+                    green: lighting.buildingTintG * 0.65 + 0.18,
+                    blue: lighting.buildingTintB * 0.65 + 0.24,
+                    alpha: 0.14 * alpha
+                )
+                if let hGrad = CGGradient(
+                    colorsSpace: CGColorSpaceCreateDeviceRGB(),
+                    colors: [hazeColor.cgColor, hazeColor.withAlphaComponent(0).cgColor] as CFArray,
+                    locations: [0, 1]
+                ) {
+                    lctx.drawLinearGradient(hGrad, start: CGPoint(x: size.width * 0.5, y: 0), end: CGPoint(x: size.width * 0.5, y: 115), options: [])
                 }
                 for b in buildings where b.depthLayer == 1 {
                     drawBuilding(b, in: lctx, alpha: alpha * 0.86, lighting: lighting)
@@ -1602,12 +1722,15 @@ final class MiniTownEngine {
         drawSmoke(in: ctx, alpha: alpha)
         ctx.setAlpha(1)
 
-        // 3.5. お花見のレジャーシートと落ち葉の山
+        // 3.5. お花見のレジャーシート・落ち葉の山・雨の水たまり＆波紋
         for spot in picnics {
             drawPicnicSheet(spot, in: ctx, alpha: alpha)
         }
         for pile in leafPiles {
             drawLeafPile(pile, in: ctx, alpha: alpha)
+        }
+        if puddleAmount > 0.03 {
+            drawPuddlesAndRipples(in: ctx, alpha: alpha, lighting: lighting)
         }
 
         // 4.5. 路面電車の電停 & 街角のポール時計
@@ -3430,5 +3553,52 @@ final class MiniTownEngine {
             ctx.setFillColor(NSColor(calibratedRed: 0.98, green: 0.96, blue: 0.86, alpha: 0.88 * moonVis).cgColor)
             ctx.fillEllipse(in: CGRect(x: moonX - moonR, y: moonY - moonR, width: moonR * 2, height: moonR * 2))
         }
+    }
+
+    /// 雨の日に歩道に現れる水たまり（街灯やカフェの淡い反射＋同心円の波紋）
+    private func drawPuddlesAndRipples(in ctx: CGContext, alpha: CGFloat, lighting: TownLighting) {
+        let a = puddleAmount * alpha
+        guard a > 0.02 else { return }
+
+        ctx.saveGState()
+        for p in puddles {
+            let w = p.width * (0.45 + 0.55 * puddleAmount)
+            let h: CGFloat = 3.2
+            let rect = CGRect(x: p.x - w * 0.5, y: 0.2, width: w, height: h)
+
+            // 水面ベース（少し青みのある半透明の鏡面）
+            ctx.setFillColor(NSColor(calibratedRed: 0.48, green: 0.64, blue: 0.84, alpha: 0.26 * a).cgColor)
+            ctx.fillEllipse(in: rect)
+
+            // 街灯やカフェの温かい光が水面にうっすら映る
+            if p.hasWarmReflection && lighting.lampGlowAlpha > 0.2 {
+                let refW = w * 0.45
+                ctx.setFillColor(NSColor(
+                    calibratedRed: 1.0,
+                    green: 0.86,
+                    blue: 0.54,
+                    alpha: 0.28 * lighting.lampGlowAlpha * a
+                ).cgColor)
+                ctx.fillEllipse(in: CGRect(x: p.x - refW * 0.5, y: 0.8, width: refW, height: 1.8))
+            }
+
+            // 繊細な水面の縁ハイライト
+            ctx.setStrokeColor(NSColor(calibratedRed: 0.82, green: 0.92, blue: 1.0, alpha: 0.22 * a).cgColor)
+            ctx.setLineWidth(0.55)
+            ctx.strokeEllipse(in: rect)
+        }
+
+        // 極細の同心円波紋
+        for r in ripples {
+            let t = r.life / r.maxLife
+            let fade = (1.0 - t) * a
+            guard fade > 0.02 else { continue }
+            let rx = 1.2 + r.maxRadius * t
+            let ry = max(0.7, rx * 0.24)
+            ctx.setStrokeColor(NSColor(calibratedRed: 0.86, green: 0.95, blue: 1.0, alpha: 0.65 * fade).cgColor)
+            ctx.setLineWidth(0.65)
+            ctx.strokeEllipse(in: CGRect(x: r.x - rx, y: 1.7 - ry, width: rx * 2, height: ry * 2))
+        }
+        ctx.restoreGState()
     }
 }
