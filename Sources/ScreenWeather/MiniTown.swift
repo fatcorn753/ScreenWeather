@@ -37,6 +37,11 @@ struct TownBuilding {
     var laundryAmount: CGFloat = 1     // 1 = 干してある, 0 = 取り込み済み
     var laundryHues: [CGFloat] = []
     var laundrySeed: CGFloat = 0
+    // (6) 1階の小さなお店(カフェ/パン屋)
+    var hasShop: Bool = false
+    var shopAwningHue: CGFloat = 0.02
+    var shopDoorOffset: CGFloat = 10
+    var shopDoorOpen: CGFloat = 0
 
     var roofTopY: CGFloat {
         height + roofHeight
@@ -110,6 +115,26 @@ struct TownPerson {
     var seatX: CGFloat = 0
     var isSitting: Bool = false
     var sitBlend: CGFloat = 0
+    // (6) お店への出入り & 買い物紙袋
+    var shopBuildingIndex: Int? = nil
+    var shopTimer: CGFloat = 0
+    var isEnteringShop: Bool = false
+    var isInShop: Bool = false
+    var isExitingShop: Bool = false
+    var bagTimer: CGFloat = 0
+    var shopCooldown: CGFloat = 0
+}
+
+struct TownCyclist {
+    var x: CGFloat
+    var direction: CGFloat        // +1 right, -1 left
+    var baseSpeed: CGFloat        // 42 ... 56 pt/s
+    var pedalPhase: CGFloat
+    var wheelAngle: CGFloat
+    var frameHue: CGFloat
+    var raincoatHue: CGFloat
+    var active: Bool
+    var cooldown: CGFloat
 }
 
 enum CatCoat {
@@ -206,6 +231,7 @@ final class MiniTownEngine {
     private(set) var cats: [TownCat] = []
     private(set) var snowmen: [TownSnowman] = []
     private(set) var cars: [TownCar] = []
+    private(set) var cyclists: [TownCyclist] = []
     private(set) var tram = TownTram(x: -120, direction: 1, speed: 52, length: 68, height: 18, active: false, cooldown: 5.0)
     private(set) var stops: [TramStop] = []
     private(set) var smoke: [SmokePuff] = []
@@ -343,6 +369,8 @@ final class MiniTownEngine {
             p.standing = false
             p.idlePhase += dt * 1.3
             p.chatCooldown = max(0, p.chatCooldown - dt)
+            p.shopCooldown = max(0, p.shopCooldown - dt)
+            if p.bagTimer > 0 { p.bagTimer = max(0, p.bagTimer - dt) }
             p.sitBlend += ((p.isSitting ? 1.0 : 0.0) - p.sitBlend) * min(1, dt * 4.0)
             if p.isAlighting {
                 p.fade = min(1, p.fade + dt * 1.8)
@@ -351,7 +379,7 @@ final class MiniTownEngine {
 
             // Check if the user is holding the mouse umbrella right over this person!
             let underMouseUmbrella = settings.umbrellaEnabled
-                && !p.isRiding && !p.isBoarding && p.fade > 0.9
+                && !p.isRiding && !p.isBoarding && !p.isInShop && !p.isEnteringShop && p.fade > 0.9
                 && umbrella.isActive
                 && abs(p.x - umbrella.position.x) < (umbrella.radius * 0.95)
                 && umbrella.position.y > 10
@@ -376,7 +404,39 @@ final class MiniTownEngine {
                 p.startledTimer = max(0, p.startledTimer - dt)
             }
 
-            if p.isRiding {
+            if p.isInShop {
+                p.standing = true
+                p.fade = 0
+                p.shopTimer -= dt
+                if p.shopTimer <= 0 {
+                    p.isInShop = false
+                    p.isExitingShop = true
+                    p.bagTimer = CGFloat.random(in: 24...42)
+                    p.direction = Bool.random() ? 1 : -1
+                    p.shopCooldown = CGFloat.random(in: 35...60)
+                }
+            } else if p.isEnteringShop {
+                p.standing = true
+                p.fade = max(0, p.fade - dt * 2.4)
+                if let bIdx = p.shopBuildingIndex, buildings.indices.contains(bIdx) {
+                    buildings[bIdx].shopDoorOpen = min(1, buildings[bIdx].shopDoorOpen + dt * 6.0)
+                }
+                if p.fade <= 0 {
+                    p.isEnteringShop = false
+                    p.isInShop = true
+                    p.shopTimer = CGFloat.random(in: 6.5...14.0)
+                }
+            } else if p.isExitingShop {
+                p.standing = true
+                p.fade = min(1, p.fade + dt * 2.4)
+                if let bIdx = p.shopBuildingIndex, buildings.indices.contains(bIdx) {
+                    buildings[bIdx].shopDoorOpen = min(1, buildings[bIdx].shopDoorOpen + dt * 6.0)
+                }
+                if p.fade >= 1 {
+                    p.isExitingShop = false
+                    p.shopBuildingIndex = nil
+                }
+            } else if p.isRiding {
                 p.standing = true
             } else if p.isBoarding {
                 if !tram.isDwelling {
@@ -552,10 +612,20 @@ final class MiniTownEngine {
                         p.sweepPileID = pile.id
                         p.sweepPhase = 0
                         p.sweepDuration = CGFloat.random(in: 9...16)
+                    } else if !p.hasDog, p.bagTimer <= 0, p.shopCooldown <= 0,
+                              let bIdx = buildings.indices.first(where: { idx in
+                                  let b = buildings[idx]
+                                  return b.hasShop && abs((b.x + b.shopDoorOffset) - p.x) < 3.5
+                              }),
+                              people.filter({ $0.shopBuildingIndex == bIdx }).count < 2,
+                              CGFloat.random(in: 0...1) < dt * 0.9 {
+                        p.shopBuildingIndex = bIdx
+                        p.isEnteringShop = true
+                        p.x = buildings[bIdx].x + buildings[bIdx].shopDoorOffset
                     }
                 }
 
-                if p.stopIndex != nil || p.isSweeping {
+                if p.stopIndex != nil || p.isSweeping || p.isEnteringShop {
                     // 状態切り替え直後のフレームは動かない
                     p.standing = true
                 } else if p.sitBlend >= 0.2 {
@@ -702,13 +772,51 @@ final class MiniTownEngine {
             cats[i] = cat
         }
 
-        // 4. Update cars
+        // 4. Update cars & shop doors
+        for i in 0..<buildings.count where buildings[i].hasShop {
+            let someoneAtDoor = people.contains { ($0.isEnteringShop || $0.isExitingShop) && $0.shopBuildingIndex == i }
+            if !someoneAtDoor {
+                buildings[i].shopDoorOpen = max(0, buildings[i].shopDoorOpen - dt * 3.5)
+            }
+        }
+
         for i in 0..<cars.count {
             cars[i].x += cars[i].direction * cars[i].speed * dt
             if cars[i].direction > 0 && cars[i].x > size.width + 90 {
                 cars[i].x = -90
             } else if cars[i].direction < 0 && cars[i].x < -90 {
                 cars[i].x = size.width + 90
+            }
+        }
+
+        // 4.5. Update cyclists
+        let cyclistSpeedMult: CGFloat = {
+            switch settings.weather {
+            case .rain, .thunderstorm: return 1.18
+            case .blizzard: return 0.72
+            case .snow: return 0.85
+            default: return 1.0
+            }
+        }()
+        for i in 0..<cyclists.count {
+            if cyclists[i].active {
+                let speed = cyclists[i].baseSpeed * cyclistSpeedMult
+                cyclists[i].x += cyclists[i].direction * speed * dt
+                cyclists[i].pedalPhase += dt * (speed * 0.17)
+                cyclists[i].wheelAngle += cyclists[i].direction * dt * (speed / 3.4)
+                if (cyclists[i].direction > 0 && cyclists[i].x > size.width + 40)
+                    || (cyclists[i].direction < 0 && cyclists[i].x < -40) {
+                    cyclists[i].active = false
+                    cyclists[i].cooldown = CGFloat.random(in: 5.0...14.0)
+                }
+            } else {
+                cyclists[i].cooldown -= dt
+                if cyclists[i].cooldown <= 0 {
+                    cyclists[i].active = true
+                    cyclists[i].direction = Bool.random() ? 1 : -1
+                    cyclists[i].x = cyclists[i].direction > 0 ? -32 : size.width + 32
+                    cyclists[i].baseSpeed = CGFloat.random(in: 42...56)
+                }
             }
         }
 
@@ -1010,6 +1118,7 @@ final class MiniTownEngine {
         cats.removeAll()
         snowmen.removeAll()
         cars.removeAll()
+        cyclists.removeAll()
         stops.removeAll()
         smoke.removeAll()
         leafPiles.removeAll()
@@ -1078,6 +1187,23 @@ final class MiniTownEngine {
             }
         }
 
+        // 1階の小さなお店(カフェ・パン屋を1〜2軒)
+        let shopCandidates = buildings.indices.filter { idx in
+            let b = buildings[idx]
+            return b.depthLayer == 1 && b.width >= 48 && b.height >= 36 && b.x > 40 && (b.x + b.width) < (width - 40)
+        }.shuffled()
+        let awningHues: [CGFloat] = [0.02, 0.36, 0.09, 0.58] // 暖色系レンガ赤・深緑・マスタード・紺
+        var placedShopXs: [CGFloat] = []
+        for idx in shopCandidates {
+            guard placedShopXs.count < (width > 900 ? 2 : 1) else { break }
+            let cx = buildings[idx].x + buildings[idx].width * 0.5
+            if placedShopXs.contains(where: { abs($0 - cx) < 220 }) { continue }
+            buildings[idx].hasShop = true
+            buildings[idx].shopAwningHue = awningHues[placedShopXs.count % awningHues.count]
+            buildings[idx].shopDoorOffset = buildings[idx].width - 11.5
+            placedShopXs.append(cx)
+        }
+
         // 路面電車の電停(1〜2か所、木と重ならない位置に調整)
         if width > 520 {
             let preferred: [CGFloat] = width > 900 ? [width * 0.30, width * 0.72] : [width * 0.36]
@@ -1138,6 +1264,25 @@ final class MiniTownEngine {
                 length: CGFloat.random(in: 24...30),
                 height: CGFloat.random(in: 9.5...11.5),
                 colorHue: carHues[idx % carHues.count]
+            ))
+        }
+
+        // Cyclists gliding past on the street
+        let cyclistCount = width > 900 ? 2 : 1
+        let bikeHues: [CGFloat] = [0.56, 0.04, 0.38, 0.11]
+        let coatHues: [CGFloat] = [0.13, 0.55, 0.04] // マスタード黄・淡ブルー・赤系レインコート
+        for idx in 0..<cyclistCount {
+            let dir: CGFloat = idx % 2 == 0 ? 1 : -1
+            cyclists.append(TownCyclist(
+                x: idx == 0 ? CGFloat.random(in: width * 0.15 ... width * 0.85) : (dir > 0 ? -36 : width + 36),
+                direction: dir,
+                baseSpeed: CGFloat.random(in: 42...56),
+                pedalPhase: CGFloat.random(in: 0...(2 * .pi)),
+                wheelAngle: 0,
+                frameHue: bikeHues[idx % bikeHues.count],
+                raincoatHue: coatHues[idx % coatHues.count],
+                active: idx == 0,
+                cooldown: idx == 0 ? 0 : CGFloat.random(in: 4.0...10.0)
             ))
         }
 
@@ -1347,9 +1492,13 @@ final class MiniTownEngine {
             drawTram(tram, in: ctx, alpha: alpha, lighting: lighting)
         }
 
-        // 6. Miniature cars with headlights
+        // 6. Miniature cars & cyclists with headlights
         for car in cars {
             drawCar(car, in: ctx, alpha: alpha, lighting: lighting)
+        }
+        for cyclist in cyclists where cyclist.active {
+            let cycGround = min(14, groundSnowHeight(cyclist.x) * 0.55)
+            drawCyclist(cyclist, groundY: cycGround, in: ctx, alpha: alpha, lighting: lighting, weather: weather)
         }
 
         // 6.5. Mini snowmen built by townspeople
@@ -1359,7 +1508,7 @@ final class MiniTownEngine {
         }
 
         // 7. Walking people (with mouse-umbrella heart reactions)
-        for person in people where !person.isRiding && person.fade > 0.01 {
+        for person in people where !person.isRiding && !person.isInShop && person.fade > 0.01 {
             let groundY = min(14, groundSnowHeight(person.x) * 0.65)
             let personAlpha = alpha * person.fade
             if person.hasDog && dogsVisible {
@@ -1427,6 +1576,7 @@ final class MiniTownEngine {
             let winH = min(8.0, max(4.0, cellH * 0.52))
 
             for w in b.windows where w.isLit {
+                if b.hasShop && w.row == 0 { continue }
                 let wx = b.x + padX + CGFloat(w.col) * cellW + (cellW - winW) * 0.5
                 let wy = padY + CGFloat(w.row) * cellH + (cellH - winH) * 0.5
                 let green = 0.76 + w.warmth * 0.16
@@ -1434,6 +1584,11 @@ final class MiniTownEngine {
                 ctx.setFillColor(NSColor(calibratedRed: 1.0, green: green, blue: blue, alpha: alpha * 0.88 * lighting.windowLightAlpha).cgColor)
                 ctx.fill(CGRect(x: wx, y: wy, width: winW, height: winH))
             }
+        }
+
+        // 1階の小さなお店(ショーウィンドウ + ストライプオーニング + ドア)
+        if b.hasShop {
+            drawShopfront(b, in: ctx, alpha: alpha, lighting: lighting)
         }
 
         // Snow cap on roof
@@ -1881,6 +2036,23 @@ final class MiniTownEngine {
             ctx.strokePath()
 
             ctx.restoreGState()
+        }
+
+        // 買い物帰りの小さな茶色い紙袋
+        if p.bagTimer > 0 && !p.isShoveling && !p.isSweeping && p.buildingSnowmanID == nil {
+            let bagSide: CGFloat = -p.direction
+            let swingX = still ? 0 : -stride * 0.35
+            let bx = baseX + bagSide * 3.6 + swingX
+            let by = hipY - 3.0
+            ctx.setFillColor(NSColor(calibratedRed: 0.74, green: 0.56, blue: 0.36, alpha: alpha * 0.94).cgColor)
+            ctx.addPath(CGPath(roundedRect: CGRect(x: bx - 1.8, y: by, width: 3.6, height: 4.2), cornerWidth: 0.5, cornerHeight: 0.5, transform: nil))
+            ctx.fillPath()
+            // 紙袋の取っ手
+            ctx.setStrokeColor(NSColor(calibratedRed: 0.86, green: 0.72, blue: 0.52, alpha: alpha * 0.85).cgColor)
+            ctx.setLineWidth(0.7)
+            ctx.beginPath()
+            ctx.addArc(center: CGPoint(x: bx, y: by + 4.2), radius: 1.1, startAngle: 0, endAngle: .pi, clockwise: false)
+            ctx.strokePath()
         }
 
         // Cute floating heart when sharing the user's mouse umbrella!
@@ -2542,6 +2714,232 @@ final class MiniTownEngine {
             ctx.fillEllipse(in: CGRect(x: -lw * 0.5, y: -0.8, width: lw, height: 1.6))
             ctx.restoreGState()
         }
+        ctx.restoreGState()
+    }
+
+    private func drawShopfront(_ b: TownBuilding, in ctx: CGContext, alpha: CGFloat, lighting: TownLighting) {
+        let shopLeft = b.x + 5
+        let shopRight = b.x + b.width - 5
+        let shopW = shopRight - shopLeft
+        guard shopW >= 32 else { return }
+
+        let doorCenterX = b.x + b.shopDoorOffset
+        let doorW: CGFloat = 7.2
+        let doorH: CGFloat = 13.0
+        let winLeft = shopLeft + 1.0
+        let winW = max(12, (doorCenterX - doorW * 0.5) - winLeft - 3.0)
+        let winH: CGFloat = 10.5
+        let winY: CGFloat = 2.5
+
+        ctx.saveGState()
+
+        // 夕方〜夜はお店の前がふんわり明るく照らされる
+        let warmGlow = max(0.32, lighting.windowLightAlpha)
+        if let grad = CGGradient(
+            colorsSpace: CGColorSpaceCreateDeviceRGB(),
+            colors: [
+                NSColor(calibratedRed: 1.0, green: 0.84, blue: 0.50, alpha: 0.24 * warmGlow * alpha).cgColor,
+                NSColor(calibratedRed: 1.0, green: 0.80, blue: 0.45, alpha: 0).cgColor
+            ] as CFArray,
+            locations: [0, 1]
+        ) {
+            let glowC = CGPoint(x: winLeft + winW * 0.5, y: winY + winH * 0.5)
+            ctx.drawRadialGradient(grad, startCenter: glowC, startRadius: 2, endCenter: glowC, endRadius: winW * 0.95, options: [])
+        }
+
+        // 温かいショーウィンドウ
+        let winRect = CGRect(x: winLeft, y: winY, width: winW, height: winH)
+        ctx.setFillColor(NSColor(calibratedRed: 1.0, green: 0.85, blue: 0.54, alpha: (0.45 + 0.45 * warmGlow) * alpha).cgColor)
+        ctx.fill(winRect)
+        ctx.setStrokeColor(NSColor(calibratedRed: 0.30, green: 0.22, blue: 0.16, alpha: alpha * 0.9).cgColor)
+        ctx.setLineWidth(0.9)
+        ctx.stroke(winRect)
+
+        // 店内の小さなカウンター＆パンっぽいシルエット
+        ctx.setFillColor(NSColor(calibratedRed: 0.45, green: 0.28, blue: 0.16, alpha: alpha * 0.55).cgColor)
+        ctx.fill(CGRect(x: winLeft + 1.2, y: winY + 0.8, width: winW - 2.4, height: 2.2))
+        ctx.fillEllipse(in: CGRect(x: winLeft + 3.0, y: winY + 2.8, width: 3.0, height: 2.0))
+        if winW > 16 {
+            ctx.fillEllipse(in: CGRect(x: winLeft + 8.0, y: winY + 2.8, width: 3.2, height: 2.2))
+        }
+
+        // 木のドア(出入り時に温かい光が漏れる)
+        let doorRect = CGRect(x: doorCenterX - doorW * 0.5, y: 0.5, width: doorW, height: doorH)
+        ctx.setFillColor(NSColor(calibratedRed: 0.34, green: 0.22, blue: 0.14, alpha: alpha * 0.95).cgColor)
+        ctx.fill(doorRect)
+        if b.shopDoorOpen > 0.04 {
+            let openW = (doorW - 1.4) * b.shopDoorOpen
+            ctx.setFillColor(NSColor(calibratedRed: 1.0, green: 0.88, blue: 0.58, alpha: (0.65 + 0.3 * b.shopDoorOpen) * alpha).cgColor)
+            ctx.fill(CGRect(x: doorRect.minX + 0.7, y: 1.0, width: openW, height: doorH - 1.2))
+        } else {
+            // ドアの小窓
+            ctx.setFillColor(NSColor(calibratedRed: 1.0, green: 0.86, blue: 0.56, alpha: 0.55 * warmGlow * alpha).cgColor)
+            ctx.fill(CGRect(x: doorCenterX - 1.8, y: 7.5, width: 3.6, height: 4.0))
+        }
+
+        // ストライプのオーニング(日よけテント)
+        let awningY: CGFloat = 14.0
+        let awningH: CGFloat = 3.8
+        let stripeCount = max(4, Int(shopW / 5.5))
+        let stripeW = shopW / CGFloat(stripeCount)
+        let mainColor = NSColor(calibratedHue: b.shopAwningHue, saturation: 0.62, brightness: 0.78, alpha: alpha * 0.94).cgColor
+        let creamColor = NSColor(calibratedRed: 0.96, green: 0.93, blue: 0.86, alpha: alpha * 0.92).cgColor
+        for s in 0..<stripeCount {
+            let sx = shopLeft + CGFloat(s) * stripeW
+            ctx.setFillColor(s % 2 == 0 ? mainColor : creamColor)
+            let p = CGMutablePath()
+            p.move(to: CGPoint(x: sx, y: awningY + awningH))
+            p.addLine(to: CGPoint(x: sx + stripeW + 0.3, y: awningY + awningH))
+            p.addLine(to: CGPoint(x: sx + stripeW + 0.3, y: awningY + 0.9))
+            p.addQuadCurve(to: CGPoint(x: sx, y: awningY + 0.9), control: CGPoint(x: sx + stripeW * 0.5, y: awningY - 0.5))
+            p.closeSubpath()
+            ctx.addPath(p)
+            ctx.fillPath()
+        }
+
+        ctx.restoreGState()
+    }
+
+    private func drawCyclist(
+        _ c: TownCyclist,
+        groundY: CGFloat,
+        in ctx: CGContext,
+        alpha: CGFloat,
+        lighting: TownLighting,
+        weather: WeatherType
+    ) {
+        let baseY = groundY + 0.4
+        let r: CGFloat = 3.4
+        let frontX: CGFloat = 5.4
+        let rearX: CGFloat = -5.4
+        let wheelY: CGFloat = r
+
+        ctx.saveGState()
+        ctx.translateBy(x: c.x, y: baseY)
+        ctx.scaleBy(x: c.direction, y: 1.0)
+        ctx.setLineCap(.round)
+        ctx.setLineJoin(.round)
+
+        // 夕方〜夜・悪天候時は小さな前照灯の光芒
+        if lighting.headlightAlpha > 0.05 {
+            let lampOrigin = CGPoint(x: frontX + 1.2, y: wheelY + 5.2)
+            let beamPath = CGMutablePath()
+            beamPath.move(to: CGPoint(x: lampOrigin.x, y: lampOrigin.y + 0.8))
+            beamPath.addLine(to: CGPoint(x: lampOrigin.x + 36, y: lampOrigin.y + 6.5))
+            beamPath.addLine(to: CGPoint(x: lampOrigin.x + 36, y: max(0, lampOrigin.y - 6.5)))
+            beamPath.addLine(to: CGPoint(x: lampOrigin.x, y: lampOrigin.y - 0.8))
+            beamPath.closeSubpath()
+
+            ctx.saveGState()
+            ctx.addPath(beamPath)
+            ctx.clip()
+            let cs = CGColorSpaceCreateDeviceRGB()
+            let colors = [
+                NSColor(calibratedRed: 1.0, green: 0.97, blue: 0.80, alpha: 0.30 * alpha * lighting.headlightAlpha).cgColor,
+                NSColor(calibratedRed: 1.0, green: 0.96, blue: 0.75, alpha: 0.0).cgColor
+            ] as CFArray
+            if let grad = CGGradient(colorsSpace: cs, colors: colors, locations: [0, 1]) {
+                ctx.drawLinearGradient(grad, start: lampOrigin, end: CGPoint(x: lampOrigin.x + 36, y: lampOrigin.y), options: [])
+            }
+            ctx.restoreGState()
+        }
+
+        // 前後の車輪 + 回転スポーク
+        let tireColor = NSColor(calibratedWhite: 0.12, alpha: alpha * 0.95).cgColor
+        let spokeColor = NSColor(calibratedWhite: 0.72, alpha: alpha * 0.48).cgColor
+        for wx in [rearX, frontX] {
+            ctx.setStrokeColor(tireColor)
+            ctx.setLineWidth(1.1)
+            ctx.strokeEllipse(in: CGRect(x: wx - r, y: wheelY - r, width: r * 2, height: r * 2))
+
+            ctx.setStrokeColor(spokeColor)
+            ctx.setLineWidth(0.55)
+            let a = c.wheelAngle * c.direction
+            for k in 0..<2 {
+                let ang = a + CGFloat(k) * (.pi * 0.5)
+                ctx.beginPath()
+                ctx.move(to: CGPoint(x: wx - cos(ang) * (r - 0.6), y: wheelY - sin(ang) * (r - 0.6)))
+                ctx.addLine(to: CGPoint(x: wx + cos(ang) * (r - 0.6), y: wheelY + sin(ang) * (r - 0.6)))
+                ctx.strokePath()
+            }
+        }
+
+        // フレーム + ハンドル
+        let bb = CGPoint(x: -0.4, y: wheelY + 0.2)
+        let seatPost = CGPoint(x: -2.2, y: wheelY + 5.0)
+        let headTube = CGPoint(x: 3.6, y: wheelY + 5.6)
+        let handleBar = CGPoint(x: 2.6, y: wheelY + 7.2)
+
+        ctx.setStrokeColor(NSColor(calibratedHue: c.frameHue, saturation: 0.45, brightness: 0.55, alpha: alpha * 0.95).cgColor)
+        ctx.setLineWidth(1.15)
+        ctx.beginPath()
+        ctx.move(to: CGPoint(x: rearX, y: wheelY))
+        ctx.addLine(to: bb)
+        ctx.addLine(to: headTube)
+        ctx.addLine(to: CGPoint(x: frontX, y: wheelY))
+        ctx.move(to: CGPoint(x: rearX, y: wheelY))
+        ctx.addLine(to: seatPost)
+        ctx.addLine(to: headTube)
+        ctx.move(to: bb)
+        ctx.addLine(to: seatPost)
+        ctx.move(to: headTube)
+        ctx.addLine(to: handleBar)
+        ctx.strokePath()
+
+        // 小さな茶色の前カゴ
+        ctx.setFillColor(NSColor(calibratedRed: 0.56, green: 0.40, blue: 0.24, alpha: alpha * 0.92).cgColor)
+        ctx.fill(CGRect(x: frontX - 0.6, y: wheelY + 5.0, width: 3.2, height: 2.4))
+
+        // ペダルを漕ぐ脚
+        let pedalX = bb.x + cos(c.pedalPhase) * 2.0
+        let pedalY = bb.y + sin(c.pedalPhase) * 2.0
+        let hip = CGPoint(x: seatPost.x - 0.2, y: seatPost.y + 1.2)
+        let knee = CGPoint(x: (hip.x + pedalX) * 0.5 + 1.4, y: (hip.y + pedalY) * 0.5 + 1.0)
+        ctx.setStrokeColor(NSColor(calibratedWhite: 0.14, alpha: alpha * 0.94).cgColor)
+        ctx.setLineWidth(1.4)
+        ctx.beginPath()
+        ctx.move(to: hip)
+        ctx.addLine(to: knee)
+        ctx.addLine(to: CGPoint(x: pedalX, y: pedalY))
+        ctx.strokePath()
+
+        // 乗っている人の胴体・腕・頭（雨天時はフード付きレインコート！）
+        let shoulder = CGPoint(x: hip.x + 2.4, y: hip.y + 4.8)
+        let headCenter = CGPoint(x: shoulder.x + 1.0, y: shoulder.y + 2.4)
+        let isRainy = weather.isRainy
+        let riderColor = isRainy
+            ? NSColor(calibratedHue: c.raincoatHue, saturation: 0.65, brightness: 0.86, alpha: alpha * 0.96).cgColor
+            : NSColor(calibratedRed: 0.15, green: 0.17, blue: 0.23, alpha: alpha * 0.95).cgColor
+
+        // 胴体（前傾）
+        ctx.setStrokeColor(riderColor)
+        ctx.setLineWidth(3.4)
+        ctx.beginPath()
+        ctx.move(to: hip)
+        ctx.addLine(to: shoulder)
+        ctx.strokePath()
+
+        // ハンドルを握る腕
+        ctx.setLineWidth(1.3)
+        ctx.beginPath()
+        ctx.move(to: shoulder)
+        ctx.addLine(to: handleBar)
+        ctx.strokePath()
+
+        // 頭（雨の日はレインコートのフードシルエット）
+        let headR: CGFloat = isRainy ? 2.4 : 2.1
+        ctx.setFillColor(isRainy ? riderColor : NSColor(calibratedWhite: 0.16, alpha: alpha * 0.96).cgColor)
+        ctx.fillEllipse(in: CGRect(x: headCenter.x - headR, y: headCenter.y - headR, width: headR * 2, height: headR * 2))
+
+        // 前照灯・後尾灯ドット
+        if lighting.headlightAlpha > 0.05 {
+            ctx.setFillColor(NSColor(calibratedRed: 1.0, green: 0.98, blue: 0.84, alpha: 0.95 * alpha * lighting.headlightAlpha).cgColor)
+            ctx.fillEllipse(in: CGRect(x: frontX + 0.4, y: wheelY + 4.5, width: 1.8, height: 1.6))
+
+            ctx.setFillColor(NSColor(calibratedRed: 1.0, green: 0.24, blue: 0.20, alpha: 0.9 * alpha * lighting.headlightAlpha).cgColor)
+            ctx.fillEllipse(in: CGRect(x: rearX - 1.2, y: wheelY + 3.2, width: 1.5, height: 1.5))
+        }
+
         ctx.restoreGState()
     }
 }
