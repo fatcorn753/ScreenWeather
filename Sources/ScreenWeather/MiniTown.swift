@@ -3445,27 +3445,33 @@ final class MiniTownEngine {
     /// 街の背後に広がる控えめな地平線グローと、時刻に合わせて弧を描く太陽・月
     private func drawSkyAndCelestial(hour: CGFloat, weather: WeatherType, in ctx: CGContext, alpha: CGFloat) {
         let cs = CGColorSpaceCreateDeviceRGB()
-        let overcastDim: CGFloat = {
-            switch weather {
-            case .thunderstorm, .blizzard: return 0.35
-            case .rain, .snow: return 0.58
-            default: return 1.0
-            }
-        }()
+        let isOvercast = weather.isRainy || weather.isSnowy
 
         // 1. 地平線の淡い空グラデーション（下端 0pt → 高さ 165pt で完全に透明へ溶ける）
         let skyColor: NSColor
-        if hour >= 5.5 && hour < 8.5 {
+        if isOvercast {
+            // 雨・雪の日は太陽・月を隠し、時間帯に応じたしっとりした曇天トーンにする
+            let stormDark: CGFloat = (weather == .thunderstorm || weather == .blizzard) ? 0.72 : 1.0
+            if hour >= 5.5 && hour < 8.5 {
+                skyColor = NSColor(calibratedRed: 0.42 * stormDark, green: 0.46 * stormDark, blue: 0.54 * stormDark, alpha: 0.14 * alpha)
+            } else if hour >= 8.5 && hour < 15.5 {
+                skyColor = NSColor(calibratedRed: 0.46 * stormDark, green: 0.52 * stormDark, blue: 0.62 * stormDark, alpha: 0.15 * alpha)
+            } else if hour >= 15.5 && hour < 19.2 {
+                skyColor = NSColor(calibratedRed: 0.30 * stormDark, green: 0.30 * stormDark, blue: 0.40 * stormDark, alpha: 0.16 * alpha)
+            } else {
+                skyColor = NSColor(calibratedRed: 0.06, green: 0.09, blue: 0.18, alpha: 0.17 * alpha)
+            }
+        } else if hour >= 5.5 && hour < 8.5 {
             // 朝焼け（ピーチ〜温かなゴールド）
             let t = sin(((hour - 5.5) / 3.0) * .pi)
-            skyColor = NSColor(calibratedRed: 1.0, green: 0.72 + 0.14 * (1 - t), blue: 0.48 + 0.25 * (1 - t), alpha: (0.12 + 0.10 * t) * overcastDim * alpha)
+            skyColor = NSColor(calibratedRed: 1.0, green: 0.72 + 0.14 * (1 - t), blue: 0.48 + 0.25 * (1 - t), alpha: (0.12 + 0.10 * t) * alpha)
         } else if hour >= 8.5 && hour < 15.5 {
             // 昼（爽やかな淡いスカイブルー）
-            skyColor = NSColor(calibratedRed: 0.56, green: 0.80, blue: 1.0, alpha: 0.11 * overcastDim * alpha)
+            skyColor = NSColor(calibratedRed: 0.56, green: 0.80, blue: 1.0, alpha: 0.11 * alpha)
         } else if hour >= 15.5 && hour < 19.2 {
             // 夕焼け（オレンジ〜ローズピンク）
             let t = sin(((hour - 15.5) / 3.7) * .pi)
-            skyColor = NSColor(calibratedRed: 1.0, green: 0.48 + 0.14 * (1 - t), blue: 0.32 + 0.18 * t, alpha: (0.13 + 0.13 * t) * overcastDim * alpha)
+            skyColor = NSColor(calibratedRed: 1.0, green: 0.48 + 0.14 * (1 - t), blue: 0.32 + 0.18 * t, alpha: (0.13 + 0.13 * t) * alpha)
         } else {
             // 夜・深夜（深い藍色）
             skyColor = NSColor(calibratedRed: 0.08, green: 0.14, blue: 0.30, alpha: 0.15 * alpha)
@@ -3486,6 +3492,9 @@ final class MiniTownEngine {
             )
         }
 
+        // 雨・雷雨・雪・吹雪のときは太陽・月は雲に隠れて見えない
+        guard !isOvercast else { return }
+
         // 2. 太陽（5:30 〜 18:45）
         if hour >= 5.5 && hour <= 18.75 {
             let p = (hour - 5.5) / (18.75 - 5.5) // 0.0 (東) ... 0.5 (正午) ... 1.0 (西)
@@ -3498,7 +3507,7 @@ final class MiniTownEngine {
             let lowSun = 1.0 - elevation
             let sunR: CGFloat = 11.5 + lowSun * 3.5
             let glowR: CGFloat = 52.0 + lowSun * 22.0
-            let sunVis = min(1.0, elevation * 3.5 + 0.15) * overcastDim * alpha
+            let sunVis = min(1.0, elevation * 3.5 + 0.15) * alpha
 
             let coreColor = NSColor(
                 calibratedRed: 1.0,
@@ -3538,7 +3547,7 @@ final class MiniTownEngine {
             let moonY = 58.0 + elevation * 120.0
             let moonCenter = CGPoint(x: moonX, y: moonY)
             let moonR: CGFloat = 9.5
-            let moonVis = min(1.0, elevation * 3.2 + 0.15) * overcastDim * alpha
+            let moonVis = min(1.0, elevation * 3.2 + 0.15) * alpha
 
             // 淡い月明かりのハロー
             let moonGlow = [
