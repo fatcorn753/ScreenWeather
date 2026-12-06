@@ -76,7 +76,6 @@ final class WeatherState: ObservableObject {
         static let autoLite = "sw.autoLiteLowPower"
         static let townChat = "sw.townChat"
         static let townDogs = "sw.townDogs"
-        static let townCats = "sw.townCats"
         static let townSeasonal = "sw.townSeasonal"
         static let town = "sw.town"
         static let townTimeMode = "sw.townTimeMode"
@@ -140,10 +139,6 @@ final class WeatherState: ObservableObject {
 
     @Published var townChatEnabled: Bool = true {
         didSet { if !isInitializing { defaults.set(townChatEnabled, forKey: Keys.townChat) } }
-    }
-
-    @Published var townCatsEnabled: Bool = true {
-        didSet { if !isInitializing { defaults.set(townCatsEnabled, forKey: Keys.townCats) } }
     }
 
     @Published var townDogsEnabled: Bool = true {
@@ -230,9 +225,6 @@ final class WeatherState: ObservableObject {
         }
         if defaults.object(forKey: Keys.townChat) != nil {
             townChatEnabled = defaults.bool(forKey: Keys.townChat)
-        }
-        if defaults.object(forKey: Keys.townCats) != nil {
-            townCatsEnabled = defaults.bool(forKey: Keys.townCats)
         }
         if defaults.object(forKey: Keys.townDogs) != nil {
             townDogsEnabled = defaults.bool(forKey: Keys.townDogs)

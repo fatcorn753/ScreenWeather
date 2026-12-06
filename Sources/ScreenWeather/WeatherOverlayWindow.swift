@@ -137,7 +137,6 @@ final class WeatherCanvasView: NSView {
             lite: effectiveLite,
             chatEnabled: state.townChatEnabled,
             dogsEnabled: state.townDogsEnabled,
-            catsEnabled: state.townCatsEnabled,
             seasonalEnabled: state.townSeasonalEnabled
         )
 

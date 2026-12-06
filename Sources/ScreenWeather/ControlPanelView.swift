@@ -149,7 +149,6 @@ struct ControlPanelView: View {
                         VStack(alignment: .leading, spacing: 6) {
                             switchRow("立ち話・電停での乗り降り", isOn: $state.townChatEnabled)
                             switchRow("犬の散歩", isOn: $state.townDogsEnabled)
-                            switchRow("屋根の上の猫", isOn: $state.townCatsEnabled)
                             switchRow("季節の行動（お花見・落ち葉掃き）", isOn: $state.townSeasonalEnabled)
                         }
                         .padding(.top, 4)

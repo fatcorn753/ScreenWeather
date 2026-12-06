@@ -32,9 +32,13 @@ struct TownBuilding {
     var chimneyOffset: CGFloat = 0     // 建物左端からの x
     var smokeTimer: CGFloat = 0
     var smokeFactor: CGFloat = 1
-    // (2) 物干し
+    // (2) 物干し（屋上 or ベランダ）& 干す/取り込む住人
     var hasClothesline: Bool = false
+    var isBalconyLaundry: Bool = false
+    var balconyY: CGFloat = 0
     var laundryAmount: CGFloat = 1     // 1 = 干してある, 0 = 取り込み済み
+    var laundryPersonFade: CGFloat = 0 // 0...1 作業中の住人の表示度
+    var laundryIsRetrieving: Bool = false
     var laundryHues: [CGFloat] = []
     var laundrySeed: CGFloat = 0
     // (6) 1階の小さなお店(カフェ/パン屋)
@@ -128,6 +132,8 @@ struct TownPerson {
     var isExitingShop: Bool = false
     var bagTimer: CGFloat = 0
     var shopCooldown: CGFloat = 0
+    // (7) 雨の日に相合い傘で歩く2人組
+    var isCouple: Bool = false
 }
 
 struct TownCyclist {
@@ -140,26 +146,6 @@ struct TownCyclist {
     var raincoatHue: CGFloat
     var active: Bool
     var cooldown: CGFloat
-}
-
-enum CatCoat {
-    case black
-    case white
-    case ginger
-}
-
-struct TownCat {
-    let buildingIndex: Int
-    var x: CGFloat
-    var direction: CGFloat        // +1 right, -1 left
-    var coat: CatCoat
-    var walkPhase: CGFloat
-    var tailPhase: CGFloat
-    var isSitting: Bool
-    var stateTimer: CGFloat
-    var shelteredAmount: CGFloat = 0
-    var heartPhase: CGFloat = 0
-    var hopPhase: CGFloat = 0
 }
 
 struct TownSnowman {
@@ -234,7 +220,6 @@ final class MiniTownEngine {
     private(set) var lamps: [StreetLamp] = []
     private(set) var trees: [TownTree] = []
     private(set) var people: [TownPerson] = []
-    private(set) var cats: [TownCat] = []
     private(set) var snowmen: [TownSnowman] = []
     private(set) var cars: [TownCar] = []
     private(set) var cyclists: [TownCyclist] = []
@@ -247,7 +232,6 @@ final class MiniTownEngine {
     private var windNow: CGFloat = 0
     private var picnicCooldown: CGFloat = 3.0
     private var dogsVisible = true
-    private var catsVisible = false
     // 建物・木・街灯は変化が少ないのでレイヤーにキャッシュし、変わったときだけ描き直す
     private var staticVersion = 0
     private var staticImage: CGImage?
@@ -331,7 +315,6 @@ final class MiniTownEngine {
         }
         windNow = settings.wind
         dogsVisible = settings.dogsEnabled
-        catsVisible = settings.catsEnabled
         let seasonalWeather: WeatherType = settings.seasonalEnabled ? settings.weather : .off
 
         // 1. Update roof & tree snow accumulation / melting
@@ -626,8 +609,8 @@ final class MiniTownEngine {
                     }
                 }
 
-                // 電停で待つ(朝・夕は列を作って並ぶ) / 落ち葉掃き / カフェ入店
-                if p.buildingSnowmanID == nil && !p.isShoveling && p.sitBlend < 0.2 {
+                // 電停で待つ(朝・夕は列を作って並ぶ) / 落ち葉掃き / カフェ入店（相合い傘カップルは散歩を続ける）
+                if !p.isCouple && p.buildingSnowmanID == nil && !p.isShoveling && p.sitBlend < 0.2 {
                     if profile.tramRunning, !p.hasDog, !stops.isEmpty, !tram.isDwelling,
                        tram.active || tram.cooldown < 18,
                        let sIdx = stops.firstIndex(where: { abs($0.x - p.x) < 22 }),
@@ -757,63 +740,6 @@ final class MiniTownEngine {
                 }
                 smIdx -= 1
             }
-        }
-
-        // 3.8. Update rooftop cats
-        for i in 0..<cats.count {
-            var cat = cats[i]
-            guard buildings.indices.contains(cat.buildingIndex) else { continue }
-            let b = buildings[cat.buildingIndex]
-            let catY = buildingRoofY(b, at: cat.x)
-
-            // Check if the user is sheltering the cat with the mouse umbrella!
-            let underUmbrella = settings.umbrellaEnabled
-                && umbrella.isActive
-                && abs(cat.x - umbrella.position.x) < (umbrella.radius * 0.9)
-                && umbrella.position.y > catY - 10
-                && umbrella.position.y < catY + 140
-
-            if underUmbrella {
-                cat.shelteredAmount = min(1.0, cat.shelteredAmount + dt * 4.5)
-                cat.heartPhase += dt * 4.0
-                cat.hopPhase += dt * 7.5
-                cat.isSitting = true
-                cat.tailPhase += dt * 5.2
-            } else {
-                cat.shelteredAmount = max(0.0, cat.shelteredAmount - dt * 2.5)
-                cat.tailPhase += dt * (cat.isSitting ? 2.4 : 3.6)
-
-                if settings.weather.isRainy {
-                    // Curl up near the roof edge to shelter from rain
-                    cat.isSitting = true
-                } else {
-                    cat.stateTimer -= dt
-                    if cat.stateTimer <= 0 {
-                        cat.isSitting.toggle()
-                        cat.stateTimer = cat.isSitting ? CGFloat.random(in: 3.0...7.5) : CGFloat.random(in: 2.5...6.0)
-                        if !cat.isSitting && Bool.random() {
-                            cat.direction *= -1
-                        }
-                    }
-
-                    if !cat.isSitting {
-                        let catSpeed: CGFloat = 13.0
-                        cat.x += cat.direction * catSpeed * dt
-                        cat.walkPhase += dt * 7.5
-                        let minX = b.x + 8
-                        let maxX = b.x + b.width - 8
-                        if cat.x <= minX {
-                            cat.x = minX
-                            cat.direction = 1
-                        } else if cat.x >= maxX {
-                            cat.x = maxX
-                            cat.direction = -1
-                        }
-                    }
-                }
-            }
-
-            cats[i] = cat
         }
 
         // 4. Update cars & shop doors / cafe guests
@@ -1016,7 +942,8 @@ final class MiniTownEngine {
     }
 
     private func isChatReady(_ p: TownPerson) -> Bool {
-        p.chatPartnerID == nil && p.chatCooldown <= 0
+        !p.isCouple && !p.isOffDuty
+            && p.chatPartnerID == nil && p.chatCooldown <= 0
             && !p.isShoveling && p.buildingSnowmanID == nil && p.pauseTimer <= 0
             && p.shelteredAmount < 0.05 && p.stopIndex == nil
             && !p.isRiding && !p.isBoarding && !p.isAlighting
@@ -1250,11 +1177,18 @@ final class MiniTownEngine {
             if buildings[i].hasClothesline {
                 let cur = buildings[i].laundryAmount
                 if hungTarget < cur {
-                    // 雨・雪になったら慌てて素早く取り込む
-                    buildings[i].laundryAmount = max(0, cur - dt * 1.8)
+                    // 雨・雪・夕方になったら住人が出てきて慌てて取り込む
+                    buildings[i].laundryIsRetrieving = true
+                    buildings[i].laundryPersonFade = min(1, buildings[i].laundryPersonFade + dt * 5.0)
+                    buildings[i].laundryAmount = max(0, cur - dt * 0.55)
                 } else if hungTarget > cur {
-                    // 止んだらゆっくり干し直す
-                    buildings[i].laundryAmount = min(1, cur + dt * 0.45)
+                    // 朝・晴れになったら住人が出てきて丁寧に干す
+                    buildings[i].laundryIsRetrieving = false
+                    buildings[i].laundryPersonFade = min(1, buildings[i].laundryPersonFade + dt * 3.5)
+                    buildings[i].laundryAmount = min(1, cur + dt * 0.28)
+                } else {
+                    // 作業完了したら部屋へ戻る
+                    buildings[i].laundryPersonFade = max(0, buildings[i].laundryPersonFade - dt * 2.5)
                 }
             }
         }
@@ -1284,7 +1218,6 @@ final class MiniTownEngine {
         lamps.removeAll()
         trees.removeAll()
         people.removeAll()
-        cats.removeAll()
         snowmen.removeAll()
         cars.removeAll()
         cyclists.removeAll()
@@ -1339,8 +1272,9 @@ final class MiniTownEngine {
             }
         }
 
-        // 煙突(三角屋根の一部)と物干し(平屋根の一部)
+        // 煙突(三角屋根の一部)・屋上物干し(平屋根の一部)・ベランダ物干し(中層階の一部)
         let laundryHues: [CGFloat] = [0.02, 0.09, 0.14, 0.33, 0.56, 0.62, 0.88, 0.96]
+        var balconyCount = 0
         for i in buildings.indices where buildings[i].depthLayer == 1 {
             let b = buildings[i]
             if b.roofStyle == .gabled && b.width >= 40 && CGFloat.random(in: 0...1) < 0.6 {
@@ -1349,10 +1283,21 @@ final class MiniTownEngine {
                 buildings[i].chimneyOffset = b.width * (0.5 + side * CGFloat.random(in: 0.2...0.3))
                 buildings[i].smokeFactor = CGFloat.random(in: 0.6...1.2)
                 buildings[i].smokeTimer = CGFloat.random(in: 0...2)
-            } else if b.roofStyle == .flat && b.width >= 44 && CGFloat.random(in: 0...1) < 0.7 {
+            } else if b.roofStyle == .flat && b.width >= 44 && CGFloat.random(in: 0...1) < 0.55 {
                 buildings[i].hasClothesline = true
+                buildings[i].isBalconyLaundry = false
                 buildings[i].laundryHues = (0..<4).map { _ in laundryHues.randomElement() ?? 0.02 }
                 buildings[i].laundrySeed = CGFloat.random(in: 0...(2 * .pi))
+            }
+
+            // 屋上物干しがない中〜高層の建物にベランダ物干しを2〜3軒配置
+            if !buildings[i].hasClothesline && b.height >= 44 && b.width >= 42 && balconyCount < 3 && CGFloat.random(in: 0...1) < 0.45 {
+                buildings[i].hasClothesline = true
+                buildings[i].isBalconyLaundry = true
+                buildings[i].balconyY = max(22, min(b.height - 16, b.height * 0.52))
+                buildings[i].laundryHues = (0..<4).map { _ in laundryHues.randomElement() ?? 0.56 }
+                buildings[i].laundrySeed = CGFloat.random(in: 0...(2 * .pi))
+                balconyCount += 1
             }
         }
 
@@ -1405,6 +1350,7 @@ final class MiniTownEngine {
         // Mini pedestrians (朝・夕のラッシュも余裕を持って表現できる人数プール)
         let personCount = max(7, min(16, Int(width / 135)))
         let dogOwnerIndices = Set((0..<personCount).shuffled().prefix(personCount >= 8 ? 2 : 1))
+        let coupleIndex = (0..<personCount).first(where: { !dogOwnerIndices.contains($0) })
         let umbrellaHues: [CGFloat] = [0.02, 0.09, 0.14, 0.56, 0.62, 0.88, 0.96]
         for idx in 0..<personCount {
             let dir: CGFloat = Bool.random() ? 1 : -1
@@ -1426,6 +1372,9 @@ final class MiniTownEngine {
                 person.dogX = px + dir * 12
                 person.dogCoat = Int.random(in: 0...2)
                 person.dogPhase = CGFloat.random(in: 0...(2 * .pi))
+            } else if idx == coupleIndex {
+                person.isCouple = true
+                person.baseSpeed = CGFloat.random(in: 17...23)
             }
             people.append(person)
         }
@@ -1461,28 +1410,6 @@ final class MiniTownEngine {
                 raincoatHue: coatHues[idx % coatHues.count],
                 active: idx == 0,
                 cooldown: idx == 0 ? 0 : CGFloat.random(in: 4.0...10.0)
-            ))
-        }
-
-        // Rooftop cats perched on foreground buildings (prefer flat/sloped roofs)
-        let candidateIndices = buildings.indices.filter { idx in
-            let b = buildings[idx]
-            return b.depthLayer == 1 && b.width >= 42 && b.x > 30 && (b.x + b.width) < (width - 30)
-        }.shuffled()
-        let coats: [CatCoat] = [.black, .ginger, .white, .black]
-        let catCount = min(3, candidateIndices.count)
-        for idx in 0..<catCount {
-            let bIdx = candidateIndices[idx]
-            let b = buildings[bIdx]
-            cats.append(TownCat(
-                buildingIndex: bIdx,
-                x: b.x + b.width * CGFloat.random(in: 0.25...0.75),
-                direction: Bool.random() ? 1 : -1,
-                coat: coats[idx % coats.count],
-                walkPhase: CGFloat.random(in: 0...(2 * .pi)),
-                tailPhase: CGFloat.random(in: 0...(2 * .pi)),
-                isSitting: Bool.random(),
-                stateTimer: CGFloat.random(in: 2.0...6.0)
             ))
         }
     }
@@ -1675,15 +1602,6 @@ final class MiniTownEngine {
         drawSmoke(in: ctx, alpha: alpha)
         ctx.setAlpha(1)
 
-        // 2.5. Rooftop cats
-        for cat in cats where catsVisible {
-            if buildings.indices.contains(cat.buildingIndex) {
-                let b = buildings[cat.buildingIndex]
-                let y = buildingRoofY(b, at: cat.x) + b.snowDepth * 0.4
-                drawCat(cat, roofY: y, in: ctx, alpha: alpha, weather: weather)
-            }
-        }
-
         // 3.5. お花見のレジャーシートと落ち葉の山
         for spot in picnics {
             drawPicnicSheet(spot, in: ctx, alpha: alpha)
@@ -1720,7 +1638,9 @@ final class MiniTownEngine {
             drawSnowman(sm, groundY: groundY, in: ctx, alpha: alpha)
         }
 
-        // 7. Walking people (with mouse-umbrella heart reactions)
+        // 7. Walking people (bright-time subtle rim + rainy couple sharing an umbrella)
+        let resolvedTime = resolvedMode(timeMode)
+        let daylightRim: CGFloat = (resolvedTime == .morning || resolvedTime == .day) ? 1.0 : (resolvedTime == .evening ? 0.5 : 0.0)
         for person in people where !person.isOffDuty && !person.isRiding && !person.isInShop && person.fade > 0.01 {
             let groundY = min(14, groundSnowHeight(person.x) * 0.65)
             let personAlpha = alpha * person.fade
@@ -1728,7 +1648,7 @@ final class MiniTownEngine {
                 let dogGround = min(14, groundSnowHeight(person.dogX) * 0.65)
                 drawDog(person, groundY: dogGround, in: ctx, alpha: personAlpha, weather: weather)
             }
-            drawPerson(person, groundY: groundY, in: ctx, alpha: personAlpha, weather: weather)
+            drawPerson(person, groundY: groundY, in: ctx, alpha: personAlpha, weather: weather, daylightRim: daylightRim)
             if person.hasDog && dogsVisible {
                 let dogGround = min(14, groundSnowHeight(person.dogX) * 0.65)
                 drawLeash(person, personGroundY: groundY, dogGroundY: dogGround, in: ctx, alpha: personAlpha, weather: weather)
@@ -2058,7 +1978,7 @@ final class MiniTownEngine {
         ctx.restoreGState()
     }
 
-    private func drawPerson(_ p: TownPerson, groundY: CGFloat, in ctx: CGContext, alpha: CGFloat, weather: WeatherType) {
+    private func drawPerson(_ p: TownPerson, groundY: CGFloat, in ctx: CGContext, alpha: CGFloat, weather: WeatherType, daylightRim: CGFloat = 0) {
         let baseX = p.x
         let baseY = groundY
         let h = p.height
@@ -2127,8 +2047,64 @@ final class MiniTownEngine {
 
         // Head
         let headR: CGFloat = 2.5
+        let headRect = CGRect(x: baseX + leanX - headR, y: headY - headR, width: headR * 2, height: headR * 2)
         ctx.setFillColor(NSColor(calibratedWhite: 0.16, alpha: alpha * 0.95).cgColor)
-        ctx.fillEllipse(in: CGRect(x: baseX + leanX - headR, y: headY - headR, width: headR * 2, height: headR * 2))
+        ctx.fillEllipse(in: headRect)
+
+        // 明るい時間帯はほんの少しだけ繊細な輪郭リムを入れてくっきり見せる
+        if daylightRim > 0.05 {
+            let rimColor = NSColor(calibratedRed: 0.92, green: 0.94, blue: 0.98, alpha: alpha * 0.34 * daylightRim).cgColor
+            ctx.setStrokeColor(rimColor)
+            ctx.setLineWidth(0.65)
+            ctx.addPath(coat)
+            ctx.strokePath()
+            ctx.strokeEllipse(in: headRect)
+        }
+
+        // 相合い傘カップル：すぐ隣にもう1人が寄り添って歩く（雨の日は1本の大きめ傘を2人でシェア！）
+        let coupleGap: CGFloat = p.isCouple ? (p.umbrellaOpen > 0.2 ? 5.2 : 7.4) : 0
+        if p.isCouple {
+            let p2X = baseX - p.direction * coupleGap
+            let p2H = h * 0.91
+            let p2Stride = still ? 0 : sin(p.walkPhase + 1.1) * 2.8
+            let p2Bob = still ? 0 : abs(cos(p.walkPhase + 1.1)) * 0.95
+            let p2HipY = baseY + p2H * 0.40 + p2Bob
+            let p2ShoulderY = baseY + p2H * 0.76 + p2Bob
+            let p2HeadY = baseY + p2H * 0.90 + p2Bob
+
+            ctx.setStrokeColor(NSColor(calibratedWhite: 0.12, alpha: alpha * 0.92).cgColor)
+            ctx.setLineWidth(1.5)
+            ctx.beginPath()
+            ctx.move(to: CGPoint(x: p2X, y: p2HipY))
+            ctx.addLine(to: CGPoint(x: p2X - p2Stride, y: baseY))
+            ctx.move(to: CGPoint(x: p2X, y: p2HipY))
+            ctx.addLine(to: CGPoint(x: p2X + p2Stride, y: baseY))
+            ctx.strokePath()
+
+            let coat2 = CGMutablePath()
+            coat2.move(to: CGPoint(x: p2X + leanX - 2.1, y: p2ShoulderY))
+            coat2.addLine(to: CGPoint(x: p2X + leanX + 2.1, y: p2ShoulderY))
+            coat2.addLine(to: CGPoint(x: p2X + 3.6, y: p2HipY - 1.2))
+            coat2.addLine(to: CGPoint(x: p2X - 3.6, y: p2HipY - 1.2))
+            coat2.closeSubpath()
+            ctx.setFillColor(NSColor(calibratedRed: 0.20, green: 0.17, blue: 0.24, alpha: alpha * 0.94).cgColor)
+            ctx.addPath(coat2)
+            ctx.fillPath()
+
+            let hr2: CGFloat = 2.3
+            let headRect2 = CGRect(x: p2X + leanX - hr2, y: p2HeadY - hr2, width: hr2 * 2, height: hr2 * 2)
+            ctx.setFillColor(NSColor(calibratedWhite: 0.17, alpha: alpha * 0.95).cgColor)
+            ctx.fillEllipse(in: headRect2)
+
+            if daylightRim > 0.05 {
+                let rimColor = NSColor(calibratedRed: 0.92, green: 0.94, blue: 0.98, alpha: alpha * 0.34 * daylightRim).cgColor
+                ctx.setStrokeColor(rimColor)
+                ctx.setLineWidth(0.65)
+                ctx.addPath(coat2)
+                ctx.strokePath()
+                ctx.strokeEllipse(in: headRect2)
+            }
+        }
 
         // 立ち話の身振り手振り(暗い背景でも視認できる繊細なコントラストの腕と手先)
         if gesture > 0.04 {
@@ -2211,12 +2187,14 @@ final class MiniTownEngine {
             }
         }
 
-        // Mini umbrella when raining
+        // Mini umbrella when raining (larger shared umbrella centered over couple!)
         if p.umbrellaOpen > 0.05 {
-            let uRadius = 9.5 * p.umbrellaOpen
-            let handX = baseX + leanX + p.direction * 2.2
+            let uRadius = (p.isCouple ? 12.2 : 9.5) * p.umbrellaOpen
+            let handX = p.isCouple
+                ? (baseX - p.direction * coupleGap * 0.5 + leanX)
+                : (baseX + leanX + p.direction * 2.2)
             let handY = shoulderY - 1.0
-            let domeCenter = CGPoint(x: handX, y: headY + 6.5)
+            let domeCenter = CGPoint(x: handX, y: headY + (p.isCouple ? 7.2 : 6.5))
 
             ctx.saveGState()
             ctx.translateBy(x: domeCenter.x, y: domeCenter.y)
@@ -2300,111 +2278,6 @@ final class MiniTownEngine {
         ctx.setLineWidth(1.1)
         ctx.strokePath()
         ctx.restoreGState()
-    }
-
-    private func drawCat(_ cat: TownCat, roofY: CGFloat, in ctx: CGContext, alpha: CGFloat, weather: WeatherType) {
-        let coatColor: NSColor
-        let eyeColor: NSColor
-        switch cat.coat {
-        case .black:
-            coatColor = NSColor(calibratedWhite: 0.08, alpha: alpha * 0.96)
-            eyeColor = NSColor(calibratedRed: 1.0, green: 0.88, blue: 0.35, alpha: alpha)
-        case .white:
-            coatColor = NSColor(calibratedRed: 0.94, green: 0.94, blue: 0.96, alpha: alpha * 0.95)
-            eyeColor = NSColor(calibratedRed: 0.25, green: 0.65, blue: 0.45, alpha: alpha)
-        case .ginger:
-            coatColor = NSColor(calibratedRed: 0.86, green: 0.52, blue: 0.24, alpha: alpha * 0.95)
-            eyeColor = NSColor(calibratedRed: 0.16, green: 0.14, blue: 0.10, alpha: alpha)
-        }
-
-        let dir = cat.direction
-        let hop = cat.shelteredAmount > 0.2 ? max(0, sin(cat.hopPhase)) * 3.0 : 0
-        let baseY = roofY + hop
-
-        ctx.saveGState()
-        ctx.translateBy(x: cat.x, y: baseY)
-        ctx.scaleBy(x: dir, y: 1.0)
-        ctx.setFillColor(coatColor.cgColor)
-        ctx.setStrokeColor(coatColor.cgColor)
-        ctx.setLineCap(.round)
-
-        // Tail (swaying upright when happy/sitting, tucked when sheltering in rain)
-        let tailSway = sin(cat.tailPhase) * (cat.shelteredAmount > 0.2 ? 3.5 : 2.2)
-        let curledInRain = weather.isRainy && cat.shelteredAmount < 0.2
-        ctx.setLineWidth(1.8)
-        ctx.beginPath()
-        if curledInRain {
-            ctx.move(to: CGPoint(x: -4.0, y: 2.0))
-            ctx.addQuadCurve(to: CGPoint(x: 2.5, y: 1.5), control: CGPoint(x: -5.5, y: 0.5))
-        } else {
-            ctx.move(to: CGPoint(x: -4.2, y: 3.5))
-            ctx.addQuadCurve(
-                to: CGPoint(x: -6.5 + tailSway, y: 11.5),
-                control: CGPoint(x: -8.5, y: 7.0)
-            )
-        }
-        ctx.strokePath()
-
-        if cat.isSitting {
-            // Sitting / loaf body
-            let bodyH: CGFloat = curledInRain ? 5.0 : 6.8
-            ctx.fillEllipse(in: CGRect(x: -4.8, y: 0, width: 9.6, height: bodyH))
-
-            // Head
-            let headY: CGFloat = curledInRain ? 4.2 : 6.8
-            ctx.fillEllipse(in: CGRect(x: 0.2, y: headY - 2.6, width: 6.2, height: 5.6))
-
-            // Pointy ears
-            let ears = CGMutablePath()
-            ears.move(to: CGPoint(x: 1.2, y: headY + 2.2))
-            ears.addLine(to: CGPoint(x: 2.0, y: headY + 5.2))
-            ears.addLine(to: CGPoint(x: 3.4, y: headY + 2.5))
-            ears.move(to: CGPoint(x: 3.6, y: headY + 2.5))
-            ears.addLine(to: CGPoint(x: 5.0, y: headY + 5.2))
-            ears.addLine(to: CGPoint(x: 5.6, y: headY + 2.0))
-            ctx.addPath(ears)
-            ctx.fillPath()
-
-            // Glowing tiny eye
-            ctx.setFillColor(eyeColor.cgColor)
-            ctx.fillEllipse(in: CGRect(x: 4.1, y: headY - 0.3, width: 1.4, height: 1.4))
-        } else {
-            // Walking body
-            let step = sin(cat.walkPhase) * 2.0
-            ctx.setLineWidth(1.5)
-            ctx.beginPath()
-            ctx.move(to: CGPoint(x: -3.2, y: 3.5))
-            ctx.addLine(to: CGPoint(x: -3.2 - step, y: 0))
-            ctx.move(to: CGPoint(x: 3.2, y: 3.5))
-            ctx.addLine(to: CGPoint(x: 3.2 + step, y: 0))
-            ctx.strokePath()
-
-            ctx.fillEllipse(in: CGRect(x: -5.2, y: 2.5, width: 10.4, height: 5.0))
-            ctx.fillEllipse(in: CGRect(x: 2.8, y: 5.0, width: 5.8, height: 5.2))
-
-            // Ears
-            let ears = CGMutablePath()
-            ears.move(to: CGPoint(x: 3.8, y: 9.5))
-            ears.addLine(to: CGPoint(x: 4.6, y: 12.2))
-            ears.addLine(to: CGPoint(x: 5.8, y: 9.7))
-            ears.move(to: CGPoint(x: 6.0, y: 9.6))
-            ears.addLine(to: CGPoint(x: 7.2, y: 12.2))
-            ears.addLine(to: CGPoint(x: 7.8, y: 9.2))
-            ctx.addPath(ears)
-            ctx.fillPath()
-
-            // Eye
-            ctx.setFillColor(eyeColor.cgColor)
-            ctx.fillEllipse(in: CGRect(x: 6.5, y: 7.2, width: 1.3, height: 1.3))
-        }
-
-        ctx.restoreGState()
-
-        // Heart above cat when sheltered by mouse umbrella!
-        if cat.shelteredAmount > 0.12 {
-            let floatY = baseY + 17.5 + sin(cat.heartPhase) * 2.6
-            drawMiniHeart(at: CGPoint(x: cat.x, y: floatY), size: 6.8, in: ctx, alpha: cat.shelteredAmount * min(1.0, alpha + 0.15))
-        }
     }
 
     private func drawSnowman(_ sm: TownSnowman, groundY: CGFloat, in ctx: CGContext, alpha: CGFloat) {
@@ -2554,29 +2427,79 @@ final class MiniTownEngine {
     }
 
     private func drawClothesline(_ b: TownBuilding, in ctx: CGContext, alpha: CGFloat) {
-        let x0 = b.x + 6
-        let x1 = b.x + b.width - 6
-        let lineY = b.height + 6.2
+        let isBalcony = b.isBalconyLaundry
+        let floorY = isBalcony ? b.balconyY : b.height
+        let x0 = isBalcony ? (b.x + 5) : (b.x + 6)
+        let x1 = isBalcony ? (b.x + b.width - 5) : (b.x + b.width - 6)
+        let poleH: CGFloat = isBalcony ? 7.8 : 6.4
+        let lineY = floorY + poleH
 
         ctx.saveGState()
         ctx.setLineCap(.round)
         ctx.setLineJoin(.round)
 
+        // ベランダの場合：奥の掃き出し窓＋張り出した床板を描画
+        if isBalcony {
+            let doorW: CGFloat = 8.0
+            let doorH: CGFloat = 9.5
+            let doorX = b.x + b.width * 0.5 - doorW * 0.5
+            let doorGlow = b.laundryPersonFade > 0.05 ? 0.52 : 0.20
+            ctx.setFillColor(NSColor(calibratedRed: 1.0, green: 0.88, blue: 0.62, alpha: alpha * doorGlow).cgColor)
+            ctx.fill(CGRect(x: doorX, y: floorY, width: doorW, height: doorH))
+
+            // ベランダ床板
+            ctx.setFillColor(NSColor(calibratedRed: 0.14, green: 0.16, blue: 0.22, alpha: alpha * 0.96).cgColor)
+            ctx.fill(CGRect(x: x0 - 2.0, y: floorY - 1.4, width: (x1 - x0) + 4.0, height: 1.6))
+        }
+
         // 物干し竿(支柱 + 竿)
         ctx.setStrokeColor(NSColor(calibratedRed: 0.16, green: 0.17, blue: 0.23, alpha: alpha * 0.85).cgColor)
         ctx.setLineWidth(1.0)
         ctx.beginPath()
-        ctx.move(to: CGPoint(x: x0, y: b.height))
+        ctx.move(to: CGPoint(x: x0, y: floorY))
         ctx.addLine(to: CGPoint(x: x0, y: lineY + 0.6))
-        ctx.move(to: CGPoint(x: x1, y: b.height))
+        ctx.move(to: CGPoint(x: x1, y: floorY))
         ctx.addLine(to: CGPoint(x: x1, y: lineY + 0.6))
         ctx.strokePath()
-        ctx.setStrokeColor(NSColor(calibratedRed: 0.38, green: 0.40, blue: 0.48, alpha: alpha * 0.6).cgColor)
+        ctx.setStrokeColor(NSColor(calibratedRed: 0.42, green: 0.45, blue: 0.54, alpha: alpha * 0.65).cgColor)
         ctx.setLineWidth(0.8)
         ctx.beginPath()
         ctx.move(to: CGPoint(x: x0, y: lineY + 0.6))
         ctx.addLine(to: CGPoint(x: x1, y: lineY + 0.6))
         ctx.strokePath()
+
+        // 干す・取り込む作業中の小さな住人シルエット
+        if b.laundryPersonFade > 0.02 {
+            let pAlpha = alpha * b.laundryPersonFade * 0.94
+            let progress = max(0, min(1, b.laundryAmount))
+            let workerX = x0 + 4.0 + (x1 - x0 - 8.0) * (1.0 - progress)
+            let reachFreq: CGFloat = b.laundryIsRetrieving ? 15.0 : 7.5
+            let reach = (sin(clock * reachFreq + b.laundrySeed) + 1.0) * 0.5
+
+            // 体
+            ctx.setFillColor(NSColor(calibratedRed: 0.14, green: 0.16, blue: 0.22, alpha: pAlpha).cgColor)
+            let body = CGMutablePath()
+            body.move(to: CGPoint(x: workerX - 1.8, y: floorY + 7.2))
+            body.addLine(to: CGPoint(x: workerX + 1.8, y: floorY + 7.2))
+            body.addLine(to: CGPoint(x: workerX + 2.3, y: floorY))
+            body.addLine(to: CGPoint(x: workerX - 2.3, y: floorY))
+            body.closeSubpath()
+            ctx.addPath(body)
+            ctx.fillPath()
+
+            // 頭
+            ctx.fillEllipse(in: CGRect(x: workerX - 1.8, y: floorY + 7.2, width: 3.6, height: 3.6))
+
+            // 竿へ向かって伸ばす両腕（干す／取り込む動作）
+            ctx.setStrokeColor(NSColor(calibratedRed: 0.34, green: 0.38, blue: 0.48, alpha: pAlpha).cgColor)
+            ctx.setLineWidth(1.1)
+            ctx.beginPath()
+            ctx.move(to: CGPoint(x: workerX - 1.3, y: floorY + 6.4))
+            ctx.addLine(to: CGPoint(x: workerX - 2.4, y: floorY + 6.8 + reach * 2.2))
+            ctx.move(to: CGPoint(x: workerX + 1.3, y: floorY + 6.4))
+            ctx.addLine(to: CGPoint(x: workerX + 2.4, y: floorY + 6.8 + (1 - reach) * 2.2))
+            ctx.strokePath()
+        }
 
         // 洗濯物(Tシャツ・ズボン・タオル・スカートのシルエットを描き分け)
         let n = min(b.laundryHues.count, max(3, Int((x1 - x0) / 10)))
@@ -2591,10 +2514,10 @@ final class MiniTownEngine {
 
             let cx = x0 + (CGFloat(i) + 0.5) * span
             let scale = 0.4 + 0.6 * v
-            let slide = (1 - v) * (cx < mid ? -7.0 : 7.0)
-            let lift = (1 - v) * 2.5
+            let slide = (1 - v) * (cx < mid ? -5.0 : 5.0)
+            let lift = (1 - v) * 2.0
             let rushing = v < 0.98
-            let jitter = rushing ? sin(clock * 38 + CGFloat(i) * 2.0) * 0.7 * (1 - v) : 0
+            let jitter = rushing ? sin(clock * 32 + CGFloat(i) * 2.0) * 0.6 * (1 - v) : 0
             let gust = sin(clock * 6.5 + b.laundrySeed + CGFloat(i)) * abs(windNow) * 0.8
             let sway = sin(clock * 2.3 + b.laundrySeed + CGFloat(i) * 1.3) * 0.85 + windNow * 2.8 + gust + jitter
             let topY = lineY + 0.4 + lift
@@ -2658,6 +2581,30 @@ final class MiniTownEngine {
             ctx.fillEllipse(in: CGRect(x: -0.5, y: -0.4, width: 1.0, height: 1.0))
             ctx.restoreGState()
         }
+
+        // ベランダ手すり（一番手前に描いて住人と洗濯物がベランダの「中」にいる立体感を出す）
+        if isBalcony {
+            let railTopY = floorY + 4.4
+            let railLeft = x0 - 1.8
+            let railRight = x1 + 1.8
+            ctx.setStrokeColor(NSColor(calibratedRed: 0.26, green: 0.30, blue: 0.38, alpha: alpha * 0.88).cgColor)
+            ctx.setLineWidth(1.0)
+            ctx.beginPath()
+            ctx.move(to: CGPoint(x: railLeft, y: railTopY))
+            ctx.addLine(to: CGPoint(x: railRight, y: railTopY))
+            ctx.strokePath()
+
+            ctx.setLineWidth(0.65)
+            ctx.beginPath()
+            var rx = railLeft
+            while rx <= railRight + 0.5 {
+                ctx.move(to: CGPoint(x: rx, y: floorY))
+                ctx.addLine(to: CGPoint(x: rx, y: railTopY))
+                rx += 4.2
+            }
+            ctx.strokePath()
+        }
+
         ctx.restoreGState()
     }
 
