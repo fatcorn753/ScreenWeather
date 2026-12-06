@@ -43,10 +43,12 @@ enum WeatherType: String, CaseIterable, Identifiable {
 }
 
 enum TownTimeMode: String, CaseIterable, Identifiable {
-    case auto = "時刻連動"
+    case auto = "自動"
+    case morning = "朝"
     case day = "昼"
     case evening = "夕方"
     case night = "夜"
+    case lateNight = "深夜"
 
     var id: String { rawValue }
 }

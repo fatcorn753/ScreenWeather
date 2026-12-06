@@ -109,6 +109,7 @@ struct TownPerson {
     var boardTargetX: CGFloat = 0
     var isRiding: Bool = false
     var isAlighting: Bool = false
+    var isOffDuty: Bool = false       // 時間帯(夜/深夜など)でお休み中
     // (5) 落ち葉掃き / お花見
     var isSweeping: Bool = false
     var sweepPhase: CGFloat = 0
@@ -176,6 +177,7 @@ struct TownCar {
     var length: CGFloat
     var height: CGFloat
     var colorHue: CGFloat
+    var isOffDuty: Bool = false
 }
 
 struct TownTram {
@@ -252,6 +254,7 @@ final class MiniTownEngine {
 
     private var windowToggleTimer: CGFloat = 0
     private var snowmanSpawnCooldown: CGFloat = 4.0
+    private var streetClockX: CGFloat = 0
 
     func resize(to newSize: CGSize) {
         guard newSize.width > 100, newSize.height > 100 else { return }
@@ -355,7 +358,9 @@ final class MiniTownEngine {
             }
         }
 
-        // 3. Update walking pedestrians
+        // 3. Update walking pedestrians (24h rhythm + morning/evening rush)
+        let profile = dayCycleProfile(for: settings.townTimeMode)
+        let activePeopleLimit = max(2, Int(round(CGFloat(people.count) * profile.activePeopleRatio)))
         let wantsUmbrella = settings.weather.isRainy
         let weatherSpeedMult: CGFloat = {
             switch settings.weather {
@@ -365,10 +370,24 @@ final class MiniTownEngine {
             case .snow: return 0.92
             case .blizzard: return 1.1
             }
-        }()
+        }() * profile.walkSpeedMult
 
         for i in 0..<people.count {
             var p = people[i]
+
+            if p.isOffDuty {
+                if i < activePeopleLimit {
+                    p.isOffDuty = false
+                    p.direction = Bool.random() ? 1 : -1
+                    p.x = p.direction > 0 ? -18 : size.width + 18
+                    if p.hasDog { p.dogX = p.x + p.direction * 10 }
+                    p.fade = 1
+                } else {
+                    people[i] = p
+                    continue
+                }
+            }
+
             p.standing = false
             p.idlePhase += dt * 1.3
             p.chatCooldown = max(0, p.chatCooldown - dt)
@@ -485,20 +504,20 @@ final class MiniTownEngine {
                     p.chatCooldown = 14
                 }
             } else if let sIdx = p.stopIndex, stops.indices.contains(sIdx) {
-                // 電停で電車を待つ
+                // 電停で列を作って電車を待つ(朝・夕は最大4〜5人が整列)
                 p.waitTimer -= dt
                 let mates = people.indices.filter { people[$0].stopIndex == sIdx }
                 let k = mates.firstIndex(of: i) ?? 0
-                let slot = stops[sIdx].x + (k == 0 ? -4 : 5)
+                let slot = stops[sIdx].x - 10.5 + CGFloat(k) * 5.6
                 if abs(slot - p.x) > 0.9 {
                     p.direction = slot > p.x ? 1 : -1
-                    p.x += p.direction * 14 * dt
-                    p.walkPhase += dt * 4.0
+                    p.x += p.direction * 16 * dt
+                    p.walkPhase += dt * 4.5
                 } else {
                     p.standing = true
                     if tram.active { p.direction = -tram.direction }
                 }
-                if p.waitTimer <= 0 || (!tram.active && tram.cooldown > 20) {
+                if p.waitTimer <= 0 || !profile.tramRunning || (!tram.active && tram.cooldown > 22) {
                     p.stopIndex = nil
                 }
             } else if p.isSweeping {
@@ -593,16 +612,16 @@ final class MiniTownEngine {
                     }
                 }
 
-                // 電停で待つ / 落ち葉掃きを始める
+                // 電停で待つ(朝・夕は列を作って並ぶ) / 落ち葉掃き / カフェ入店
                 if p.buildingSnowmanID == nil && !p.isShoveling && p.sitBlend < 0.2 {
-                    if !p.hasDog, !stops.isEmpty, !tram.isDwelling,
-                       tram.active || tram.cooldown < 16,
-                       let sIdx = stops.firstIndex(where: { abs($0.x - p.x) < 4 }),
-                       people.filter({ $0.stopIndex == sIdx }).count < 2,
+                    if profile.tramRunning, !p.hasDog, !stops.isEmpty, !tram.isDwelling,
+                       tram.active || tram.cooldown < 18,
+                       let sIdx = stops.firstIndex(where: { abs($0.x - p.x) < 22 }),
+                       people.filter({ $0.stopIndex == sIdx }).count < profile.maxQueuePerStop,
                        !(tram.active && (tram.servedStops.contains(sIdx) || (stops[sIdx].x - tram.x) * tram.direction < 0)),
-                       CGFloat.random(in: 0...1) < dt * 0.8 {
+                       CGFloat.random(in: 0...1) < dt * profile.queueJoinRate {
                         p.stopIndex = sIdx
-                        p.waitTimer = CGFloat.random(in: 18...30)
+                        p.waitTimer = CGFloat.random(in: 18...32)
                     } else if seasonalWeather == .autumn, !p.hasDog,
                               p.x > 50, p.x < size.width - 50,
                               people.filter({ $0.isSweeping }).count < 2,
@@ -615,7 +634,7 @@ final class MiniTownEngine {
                         p.sweepPileID = pile.id
                         p.sweepPhase = 0
                         p.sweepDuration = CGFloat.random(in: 9...16)
-                    } else if !p.hasDog, p.bagTimer <= 0, p.shopCooldown <= 0,
+                    } else if profile.cafeOpen, !p.hasDog, p.bagTimer <= 0, p.shopCooldown <= 0,
                               let bIdx = buildings.indices.first(where: { idx in
                                   let b = buildings[idx]
                                   return b.hasShop && abs((b.x + b.shopDoorOffset) - p.x) < 3.5
@@ -645,12 +664,20 @@ final class MiniTownEngine {
                 }
             }
 
-            // Wrap around screen edges smoothly
+            // Wrap around screen edges smoothly (or rest off-screen when fewer people are out)
             let xBeforeWrap = p.x
             if p.x > size.width + 24 {
-                p.x = -24
+                if i >= activePeopleLimit && !p.isRiding && !p.isInShop {
+                    p.isOffDuty = true
+                } else {
+                    p.x = -24
+                }
             } else if p.x < -24 {
-                p.x = size.width + 24
+                if i >= activePeopleLimit && !p.isRiding && !p.isInShop {
+                    p.isOffDuty = true
+                } else {
+                    p.x = size.width + 24
+                }
             }
             p.dogX += p.x - xBeforeWrap
 
@@ -789,16 +816,24 @@ final class MiniTownEngine {
             }
         }
 
+        let activeCarLimit = max(1, Int(round(CGFloat(cars.count) * profile.activeCarRatio)))
         for i in 0..<cars.count {
+            if cars[i].isOffDuty {
+                if i < activeCarLimit {
+                    cars[i].isOffDuty = false
+                    cars[i].x = cars[i].direction > 0 ? -80 : size.width + 80
+                }
+                continue
+            }
             cars[i].x += cars[i].direction * cars[i].speed * dt
             if cars[i].direction > 0 && cars[i].x > size.width + 90 {
-                cars[i].x = -90
+                if i >= activeCarLimit { cars[i].isOffDuty = true } else { cars[i].x = -90 }
             } else if cars[i].direction < 0 && cars[i].x < -90 {
-                cars[i].x = size.width + 90
+                if i >= activeCarLimit { cars[i].isOffDuty = true } else { cars[i].x = size.width + 90 }
             }
         }
 
-        // 4.5. Update cyclists
+        // 4.5. Update cyclists (active in morning/day/evening, quiet at late night)
         let cyclistSpeedMult: CGFloat = {
             switch settings.weather {
             case .rain, .thunderstorm: return 1.18
@@ -806,7 +841,7 @@ final class MiniTownEngine {
             case .snow: return 0.85
             default: return 1.0
             }
-        }()
+        }() * profile.walkSpeedMult
         for i in 0..<cyclists.count {
             if cyclists[i].active {
                 let speed = cyclists[i].baseSpeed * cyclistSpeedMult
@@ -816,9 +851,9 @@ final class MiniTownEngine {
                 if (cyclists[i].direction > 0 && cyclists[i].x > size.width + 40)
                     || (cyclists[i].direction < 0 && cyclists[i].x < -40) {
                     cyclists[i].active = false
-                    cyclists[i].cooldown = CGFloat.random(in: 5.0...14.0)
+                    cyclists[i].cooldown = CGFloat.random(in: profile.cyclistCooldownRange)
                 }
-            } else {
+            } else if profile.cyclistsEnabled {
                 cyclists[i].cooldown -= dt
                 if cyclists[i].cooldown <= 0 {
                     cyclists[i].active = true
@@ -829,7 +864,7 @@ final class MiniTownEngine {
             }
         }
 
-        // 5. Update occasional streetcar / tram (電停で減速・停車・乗降)
+        // 5. Update occasional streetcar / tram (朝・夕は高頻度、深夜は終電でお休み)
         if tram.active {
             if tram.isDwelling {
                 tram.currentSpeed = 0
@@ -862,10 +897,10 @@ final class MiniTownEngine {
             if (tram.direction > 0 && tram.x > size.width + tram.length + 40)
                 || (tram.direction < 0 && tram.x < -tram.length - 40) {
                 tram.active = false
-                tram.cooldown = CGFloat.random(in: 12...24)
+                tram.cooldown = CGFloat.random(in: profile.tramCooldownRange)
                 releaseRiders()
             }
-        } else {
+        } else if profile.tramRunning {
             tram.cooldown -= dt
             if tram.cooldown <= 0 {
                 tram.active = true
@@ -879,14 +914,83 @@ final class MiniTownEngine {
         }
     }
 
-    // MARK: - 暮らしの動き(煙突・洗濯物・立ち話・電停・犬・季節行事)
+    // MARK: - 暮らしの動き(1日の流れ・煙突・洗濯物・立ち話・電停・犬・季節行事)
+
+    private struct DayCycleProfile {
+        let activePeopleRatio: CGFloat
+        let walkSpeedMult: CGFloat
+        let activeCarRatio: CGFloat
+        let cyclistsEnabled: Bool
+        let cyclistCooldownRange: ClosedRange<CGFloat>
+        let tramRunning: Bool
+        let tramCooldownRange: ClosedRange<CGFloat>
+        let maxQueuePerStop: Int
+        let queueJoinRate: CGFloat
+        let cafeOpen: Bool
+        let laundryAllowed: Bool
+    }
 
     private func resolvedMode(_ mode: TownTimeMode) -> TownTimeMode {
         guard mode == .auto else { return mode }
         let hour = Calendar.current.component(.hour, from: Date())
-        if hour >= 7 && hour < 16 { return .day }
+        if hour >= 6 && hour < 9 { return .morning }
+        if hour >= 9 && hour < 16 { return .day }
         if hour >= 16 && hour < 19 { return .evening }
-        return .night
+        if hour >= 19 && hour < 23 { return .night }
+        return .lateNight
+    }
+
+    private func dayCycleProfile(for mode: TownTimeMode) -> DayCycleProfile {
+        switch resolvedMode(mode) {
+        case .morning:
+            // 通勤・通学ラッシュ: 人・車・自転車が多く、電停に列ができる
+            return DayCycleProfile(
+                activePeopleRatio: 1.0, walkSpeedMult: 1.16,
+                activeCarRatio: 1.0,
+                cyclistsEnabled: true, cyclistCooldownRange: 2.5...7.0,
+                tramRunning: true, tramCooldownRange: 6.0...12.0,
+                maxQueuePerStop: 5, queueJoinRate: 2.4,
+                cafeOpen: true, laundryAllowed: true
+            )
+        case .day:
+            return DayCycleProfile(
+                activePeopleRatio: 0.72, walkSpeedMult: 1.0,
+                activeCarRatio: 0.65,
+                cyclistsEnabled: true, cyclistCooldownRange: 6.0...14.0,
+                tramRunning: true, tramCooldownRange: 13.0...22.0,
+                maxQueuePerStop: 2, queueJoinRate: 0.8,
+                cafeOpen: true, laundryAllowed: true
+            )
+        case .evening:
+            // 帰宅ラッシュ: 人・車・電停の列が増え、洗濯物は取り込まれる
+            return DayCycleProfile(
+                activePeopleRatio: 0.95, walkSpeedMult: 1.12,
+                activeCarRatio: 0.92,
+                cyclistsEnabled: true, cyclistCooldownRange: 3.5...9.0,
+                tramRunning: true, tramCooldownRange: 7.5...14.0,
+                maxQueuePerStop: 4, queueJoinRate: 1.8,
+                cafeOpen: true, laundryAllowed: false
+            )
+        case .night, .auto:
+            return DayCycleProfile(
+                activePeopleRatio: 0.55, walkSpeedMult: 0.95,
+                activeCarRatio: 0.50,
+                cyclistsEnabled: true, cyclistCooldownRange: 9.0...18.0,
+                tramRunning: true, tramCooldownRange: 16.0...26.0,
+                maxQueuePerStop: 2, queueJoinRate: 0.6,
+                cafeOpen: true, laundryAllowed: false
+            )
+        case .lateNight:
+            // 深夜: カフェ閉店・終電でお休み・人通りはごくわずか
+            return DayCycleProfile(
+                activePeopleRatio: 0.18, walkSpeedMult: 0.86,
+                activeCarRatio: 0.22,
+                cyclistsEnabled: false, cyclistCooldownRange: 20.0...40.0,
+                tramRunning: false, tramCooldownRange: 30.0...60.0,
+                maxQueuePerStop: 0, queueJoinRate: 0,
+                cafeOpen: false, laundryAllowed: false
+            )
+        }
     }
 
     private func isChatReady(_ p: TownPerson) -> Bool {
@@ -1062,11 +1166,12 @@ final class MiniTownEngine {
         case .rain, .thunderstorm: rate = 1.5
         default: rate = 0.35
         }
-        if mode == .night { rate = max(rate, 2.6) }
-        else if mode == .evening { rate = max(rate, 2.0) }
+        if mode == .night || mode == .lateNight { rate = max(rate, 2.4) }
+        else if mode == .evening || mode == .morning { rate = max(rate, 1.8) }
         let peak: CGFloat = rate > 1.0 ? 0.34 : 0.2
 
-        let hungTarget: CGFloat = (weather.isRainy || weather.isSnowy) ? 0 : 1
+        let profile = dayCycleProfile(for: settings.townTimeMode)
+        let hungTarget: CGFloat = (weather.isRainy || weather.isSnowy || !profile.laundryAllowed) ? 0 : 1
 
         for i in 0..<buildings.count {
             if buildings[i].hasChimney {
@@ -1229,6 +1334,12 @@ final class MiniTownEngine {
             }
         }
 
+        // 街角のレトロなポール時計(木や電停と重ならない位置に1基)
+        var clkX = width * 0.52
+        for stop in stops where abs(stop.x - clkX) < 42 { clkX += 46 }
+        for tree in trees where abs(tree.x - clkX) < 26 { clkX += 30 }
+        streetClockX = max(55, min(width - 55, clkX))
+
         // Street lamps spaced nicely along the sidewalk
         var lx: CGFloat = CGFloat.random(in: 60...110)
         while lx < width - 50 {
@@ -1236,8 +1347,8 @@ final class MiniTownEngine {
             lx += CGFloat.random(in: 155...230)
         }
 
-        // Mini pedestrians
-        let personCount = max(5, min(14, Int(width / 165)))
+        // Mini pedestrians (朝・夕のラッシュも余裕を持って表現できる人数プール)
+        let personCount = max(7, min(16, Int(width / 135)))
         let dogOwnerIndices = Set((0..<personCount).shuffled().prefix(personCount >= 8 ? 2 : 1))
         let umbrellaHues: [CGFloat] = [0.02, 0.09, 0.14, 0.56, 0.62, 0.88, 0.96]
         for idx in 0..<personCount {
@@ -1264,8 +1375,8 @@ final class MiniTownEngine {
             people.append(person)
         }
 
-        // Miniature cars along the bottom road
-        let carCount = max(2, min(4, Int(width / 480)))
+        // Miniature cars along the bottom road (朝・夕ラッシュ用に最大5台プール)
+        let carCount = max(3, min(5, Int(width / 340)))
         let carHues: [CGFloat] = [0.02, 0.58, 0.12, 0.35, 0.78]
         for idx in 0..<carCount {
             let dir: CGFloat = idx % 2 == 0 ? 1 : -1
@@ -1376,6 +1487,7 @@ final class MiniTownEngine {
         let buildingTintG: CGFloat
         let buildingTintB: CGFloat
         let windowLightAlpha: CGFloat
+        let litWindowFraction: CGFloat   // 深夜は夜ふかしの数部屋だけ点灯
         let lampGlowAlpha: CGFloat
         let headlightAlpha: CGFloat
     }
@@ -1387,25 +1499,44 @@ final class MiniTownEngine {
         let stormBoost: CGFloat = (weather == .thunderstorm || weather == .blizzard || weather == .fireflies || weather == .meteor) ? 0.35 : 0.0
 
         switch resolved {
+        case .morning:
+            return TownLighting(
+                buildingTintR: 0.28, buildingTintG: 0.34, buildingTintB: 0.44,
+                windowLightAlpha: 0.22 + stormBoost * 0.5,
+                litWindowFraction: 0.65,
+                lampGlowAlpha: 0.12 + stormBoost * 0.6,
+                headlightAlpha: 0.15 + stormBoost * 0.6
+            )
         case .day:
             return TownLighting(
                 buildingTintR: 0.32, buildingTintG: 0.36, buildingTintB: 0.44,
                 windowLightAlpha: 0.14 + stormBoost * 0.6,
+                litWindowFraction: 1.0,
                 lampGlowAlpha: stormBoost * 0.7,
                 headlightAlpha: stormBoost * 0.7
             )
         case .evening:
             return TownLighting(
                 buildingTintR: 0.22, buildingTintG: 0.19, buildingTintB: 0.28,
-                windowLightAlpha: 0.65,
-                lampGlowAlpha: 0.68,
-                headlightAlpha: 0.68
+                windowLightAlpha: 0.68,
+                litWindowFraction: 0.85,
+                lampGlowAlpha: 0.72,
+                headlightAlpha: 0.72
             )
         case .night, .auto:
             return TownLighting(
                 buildingTintR: 0.10, buildingTintG: 0.12, buildingTintB: 0.18,
                 windowLightAlpha: 0.92,
+                litWindowFraction: 1.0,
                 lampGlowAlpha: 1.0,
+                headlightAlpha: 1.0
+            )
+        case .lateNight:
+            return TownLighting(
+                buildingTintR: 0.06, buildingTintG: 0.08, buildingTintB: 0.13,
+                windowLightAlpha: 0.78,
+                litWindowFraction: 0.20,
+                lampGlowAlpha: 0.95,
                 headlightAlpha: 1.0
             )
         }
@@ -1422,6 +1553,7 @@ final class MiniTownEngine {
         guard alpha > 0.01 else { return }
 
         let lighting = resolveLighting(mode: timeMode, weather: weather)
+        let profile = dayCycleProfile(for: timeMode)
 
         ctx.saveGState()
 
@@ -1431,7 +1563,7 @@ final class MiniTownEngine {
         hasher.combine(Int(alpha * 100))
         hasher.combine(Int(size.width))
         for v in [lighting.buildingTintR, lighting.buildingTintG, lighting.buildingTintB,
-                  lighting.windowLightAlpha, lighting.lampGlowAlpha] {
+                  lighting.windowLightAlpha, lighting.litWindowFraction, lighting.lampGlowAlpha] {
             hasher.combine(Int(v * 100))
         }
         for b in buildings { hasher.combine(Int(b.snowDepth * 4)) }
@@ -1478,7 +1610,7 @@ final class MiniTownEngine {
             }
             if b.hasShop {
                 let inShopCount = people.filter { $0.isInShop && $0.shopBuildingIndex == idx }.count
-                drawShopfront(b, inShopCount: inShopCount, in: ctx, alpha: alpha * 0.92, lighting: lighting)
+                drawShopfront(b, inShopCount: inShopCount, cafeOpen: profile.cafeOpen, in: ctx, alpha: alpha * 0.92, lighting: lighting)
             }
         }
         drawSmoke(in: ctx, alpha: alpha)
@@ -1501,9 +1633,12 @@ final class MiniTownEngine {
             drawLeafPile(pile, in: ctx, alpha: alpha)
         }
 
-        // 4.5. 路面電車の電停
+        // 4.5. 路面電車の電停 & 街角のポール時計
         for stop in stops {
             drawTramStop(stop, in: ctx, alpha: alpha, lighting: lighting)
+        }
+        if streetClockX > 20 {
+            drawStreetClock(at: streetClockX, timeMode: timeMode, in: ctx, alpha: alpha, lighting: lighting)
         }
 
         // 5. Occasional tram
@@ -1512,7 +1647,7 @@ final class MiniTownEngine {
         }
 
         // 6. Miniature cars & cyclists with headlights
-        for car in cars {
+        for car in cars where !car.isOffDuty {
             drawCar(car, in: ctx, alpha: alpha, lighting: lighting)
         }
         for cyclist in cyclists where cyclist.active {
@@ -1527,7 +1662,7 @@ final class MiniTownEngine {
         }
 
         // 7. Walking people (with mouse-umbrella heart reactions)
-        for person in people where !person.isRiding && !person.isInShop && person.fade > 0.01 {
+        for person in people where !person.isOffDuty && !person.isRiding && !person.isInShop && person.fade > 0.01 {
             let groundY = min(14, groundSnowHeight(person.x) * 0.65)
             let personAlpha = alpha * person.fade
             if person.hasDog && dogsVisible {
@@ -1594,8 +1729,13 @@ final class MiniTownEngine {
             let winW = min(6.5, max(3.0, cellW * 0.48))
             let winH = min(8.0, max(4.0, cellH * 0.52))
 
-            for w in b.windows where w.isLit {
+            for (wIdx, w) in b.windows.enumerated() where w.isLit {
                 if b.hasShop && w.row == 0 { continue }
+                // 深夜などはごく一部の夜ふかし部屋だけを残して消灯
+                if lighting.litWindowFraction < 0.99 {
+                    let hash = CGFloat((wIdx * 37 + Int(b.x) * 13) % 100) / 100.0
+                    if hash >= lighting.litWindowFraction { continue }
+                }
                 let wx = b.x + padX + CGFloat(w.col) * cellW + (cellW - winW) * 0.5
                 let wy = padY + CGFloat(w.row) * cellH + (cellH - winH) * 0.5
                 let green = 0.76 + w.warmth * 0.16
@@ -2733,7 +2873,7 @@ final class MiniTownEngine {
         ctx.restoreGState()
     }
 
-    private func drawShopfront(_ b: TownBuilding, inShopCount: Int, in ctx: CGContext, alpha: CGFloat, lighting: TownLighting) {
+    private func drawShopfront(_ b: TownBuilding, inShopCount: Int, cafeOpen: Bool, in ctx: CGContext, alpha: CGFloat, lighting: TownLighting) {
         let shopLeft = b.x + 4
         let shopRight = b.x + b.width - 4
         let shopW = shopRight - shopLeft
@@ -2749,91 +2889,108 @@ final class MiniTownEngine {
 
         ctx.saveGState()
 
-        // 夕方〜夜はカフェの前がふんわり明るく照らされる
-        let warmGlow = max(0.36, lighting.windowLightAlpha)
-        if let grad = CGGradient(
-            colorsSpace: CGColorSpaceCreateDeviceRGB(),
-            colors: [
-                NSColor(calibratedRed: 1.0, green: 0.84, blue: 0.50, alpha: 0.26 * warmGlow * alpha).cgColor,
-                NSColor(calibratedRed: 1.0, green: 0.80, blue: 0.45, alpha: 0).cgColor
-            ] as CFArray,
-            locations: [0, 1]
-        ) {
-            let glowC = CGPoint(x: winLeft + winW * 0.5, y: winY + winH * 0.5)
-            ctx.drawRadialGradient(grad, startCenter: glowC, startRadius: 2, endCenter: glowC, endRadius: winW * 0.95, options: [])
-        }
-
-        // 温かいカフェのショーウィンドウ
         let winRect = CGRect(x: winLeft, y: winY, width: winW, height: winH)
-        ctx.setFillColor(NSColor(calibratedRed: 1.0, green: 0.86, blue: 0.56, alpha: (0.50 + 0.44 * warmGlow) * alpha).cgColor)
-        ctx.fill(winRect)
 
-        // 窓の中をクリップして「テーブル＋カフェで飲んでいる/話しているシルエット」を描画
-        ctx.saveGState()
-        ctx.clip(to: winRect)
-        ctx.setLineCap(.round)
-        ctx.setLineJoin(.round)
+        if cafeOpen {
+            // 夕方〜夜はカフェの前がふんわり明るく照らされる
+            let warmGlow = max(0.36, lighting.windowLightAlpha)
+            if let grad = CGGradient(
+                colorsSpace: CGColorSpaceCreateDeviceRGB(),
+                colors: [
+                    NSColor(calibratedRed: 1.0, green: 0.84, blue: 0.50, alpha: 0.26 * warmGlow * alpha).cgColor,
+                    NSColor(calibratedRed: 1.0, green: 0.80, blue: 0.45, alpha: 0).cgColor
+                ] as CFArray,
+                locations: [0, 1]
+            ) {
+                let glowC = CGPoint(x: winLeft + winW * 0.5, y: winY + winH * 0.5)
+                ctx.drawRadialGradient(grad, startCenter: glowC, startRadius: 2, endCenter: glowC, endRadius: winW * 0.95, options: [])
+            }
 
-        let totalGuests = min(2, b.shopResidentGuests + inShopCount)
-        let tableX = winLeft + winW * 0.5
-        let tableTopY = winY + 4.4
-        let silColor = NSColor(calibratedRed: 0.24, green: 0.15, blue: 0.11, alpha: alpha * 0.88).cgColor
-        let cupColor = NSColor(calibratedRed: 0.98, green: 0.96, blue: 0.92, alpha: alpha * 0.94).cgColor
+            // 温かいカフェのショーウィンドウ
+            ctx.setFillColor(NSColor(calibratedRed: 1.0, green: 0.86, blue: 0.56, alpha: (0.50 + 0.44 * warmGlow) * alpha).cgColor)
+            ctx.fill(winRect)
 
-        // カフェテーブル
-        ctx.setFillColor(NSColor(calibratedRed: 0.36, green: 0.22, blue: 0.14, alpha: alpha * 0.88).cgColor)
-        ctx.fill(CGRect(x: tableX - 5.2, y: tableTopY - 1.1, width: 10.4, height: 1.2))
-        ctx.fill(CGRect(x: tableX - 0.6, y: winY, width: 1.2, height: tableTopY - winY - 1.0))
+            // 窓の中をクリップして「テーブル＋カフェで飲んでいる/話しているシルエット」を描画
+            ctx.saveGState()
+            ctx.clip(to: winRect)
+            ctx.setLineCap(.round)
+            ctx.setLineJoin(.round)
 
-        let phase = b.shopCafePhase
-        if totalGuests >= 1 {
-            // 1人目（左側の席、右向き）
-            let gx = tableX - 5.6
-            let sipping = max(0, sin(phase * 0.72) - 0.55) / 0.45   // たまにゆっくりひと口飲む (0...1)
-            let nodding = totalGuests >= 2 ? max(0, sin(phase * 3.4)) * 0.65 : 0
-            drawCafeGuest(
-                seatX: gx, tableTopY: tableTopY, winBottomY: winY,
-                facing: 1, sip: sipping, nod: nodding,
-                phase: phase, silColor: silColor, cupColor: cupColor, alpha: alpha, in: ctx
-            )
+            let totalGuests = min(2, b.shopResidentGuests + inShopCount)
+            let tableX = winLeft + winW * 0.5
+            let tableTopY = winY + 4.4
+            let silColor = NSColor(calibratedRed: 0.24, green: 0.15, blue: 0.11, alpha: alpha * 0.88).cgColor
+            let cupColor = NSColor(calibratedRed: 0.98, green: 0.96, blue: 0.92, alpha: alpha * 0.94).cgColor
+
+            // カフェテーブル
+            ctx.setFillColor(NSColor(calibratedRed: 0.36, green: 0.22, blue: 0.14, alpha: alpha * 0.88).cgColor)
+            ctx.fill(CGRect(x: tableX - 5.2, y: tableTopY - 1.1, width: 10.4, height: 1.2))
+            ctx.fill(CGRect(x: tableX - 0.6, y: winY, width: 1.2, height: tableTopY - winY - 1.0))
+
+            let phase = b.shopCafePhase
+            if totalGuests >= 1 {
+                let gx = tableX - 5.6
+                let sipping = max(0, sin(phase * 0.72) - 0.55) / 0.45
+                let nodding = totalGuests >= 2 ? max(0, sin(phase * 3.4)) * 0.65 : 0
+                drawCafeGuest(
+                    seatX: gx, tableTopY: tableTopY, winBottomY: winY,
+                    facing: 1, sip: sipping, nod: nodding,
+                    phase: phase, silColor: silColor, cupColor: cupColor, alpha: alpha, in: ctx
+                )
+            }
+            if totalGuests >= 2 && winW >= 20 {
+                let gx = tableX + 5.6
+                let sipping = max(0, sin(phase * 0.68 + 2.6) - 0.58) / 0.42
+                let nodding = max(0, sin(phase * 3.4 + .pi)) * 0.65
+                drawCafeGuest(
+                    seatX: gx, tableTopY: tableTopY, winBottomY: winY,
+                    facing: -1, sip: sipping, nod: nodding,
+                    phase: phase + 1.4, silColor: silColor, cupColor: cupColor, alpha: alpha, in: ctx
+                )
+            }
+
+            // ガラス窓の淡い斜め反射ライン
+            ctx.setStrokeColor(NSColor(calibratedWhite: 1.0, alpha: 0.22 * alpha).cgColor)
+            ctx.setLineWidth(1.2)
+            ctx.beginPath()
+            ctx.move(to: CGPoint(x: winLeft + 2.5, y: winY + winH - 1.0))
+            ctx.addLine(to: CGPoint(x: winLeft + 6.5, y: winY + winH - 5.0))
+            ctx.strokePath()
+            ctx.restoreGState()
+        } else {
+            // 深夜は閉店: 暗いガラス＋下りたブラインド
+            ctx.setFillColor(NSColor(calibratedRed: 0.08, green: 0.10, blue: 0.16, alpha: alpha * 0.92).cgColor)
+            ctx.fill(winRect)
+            ctx.setStrokeColor(NSColor(calibratedRed: 0.18, green: 0.21, blue: 0.28, alpha: alpha * 0.55).cgColor)
+            ctx.setLineWidth(0.6)
+            for row in 1...4 {
+                let ly = winY + winH - CGFloat(row) * 2.4
+                ctx.beginPath()
+                ctx.move(to: CGPoint(x: winLeft + 1, y: ly))
+                ctx.addLine(to: CGPoint(x: winLeft + winW - 1, y: ly))
+                ctx.strokePath()
+            }
         }
-        if totalGuests >= 2 && winW >= 20 {
-            // 2人目（右側の席、左向きで向かい合っておしゃべり）
-            let gx = tableX + 5.6
-            let sipping = max(0, sin(phase * 0.68 + 2.6) - 0.58) / 0.42
-            let nodding = max(0, sin(phase * 3.4 + .pi)) * 0.65
-            drawCafeGuest(
-                seatX: gx, tableTopY: tableTopY, winBottomY: winY,
-                facing: -1, sip: sipping, nod: nodding,
-                phase: phase + 1.4, silColor: silColor, cupColor: cupColor, alpha: alpha, in: ctx
-            )
-        }
-
-        // ガラス窓の淡い斜め反射ライン
-        ctx.setStrokeColor(NSColor(calibratedWhite: 1.0, alpha: 0.22 * alpha).cgColor)
-        ctx.setLineWidth(1.2)
-        ctx.beginPath()
-        ctx.move(to: CGPoint(x: winLeft + 2.5, y: winY + winH - 1.0))
-        ctx.addLine(to: CGPoint(x: winLeft + 6.5, y: winY + winH - 5.0))
-        ctx.strokePath()
-        ctx.restoreGState()
 
         // 窓枠
         ctx.setStrokeColor(NSColor(calibratedRed: 0.30, green: 0.20, blue: 0.14, alpha: alpha * 0.92).cgColor)
         ctx.setLineWidth(0.95)
         ctx.stroke(winRect)
 
-        // 木のドア(出入り時に温かい光が漏れる)
+        // 木のドア(営業中の出入り時に温かい光が漏れる、深夜は消灯)
         let doorRect = CGRect(x: doorCenterX - doorW * 0.5, y: 0.5, width: doorW, height: doorH)
-        ctx.setFillColor(NSColor(calibratedRed: 0.34, green: 0.22, blue: 0.14, alpha: alpha * 0.95).cgColor)
+        ctx.setFillColor(NSColor(calibratedRed: 0.26, green: 0.18, blue: 0.12, alpha: alpha * 0.95).cgColor)
         ctx.fill(doorRect)
-        if b.shopDoorOpen > 0.04 {
+        if cafeOpen && b.shopDoorOpen > 0.04 {
             let openW = (doorW - 1.4) * b.shopDoorOpen
             ctx.setFillColor(NSColor(calibratedRed: 1.0, green: 0.88, blue: 0.58, alpha: (0.65 + 0.3 * b.shopDoorOpen) * alpha).cgColor)
             ctx.fill(CGRect(x: doorRect.minX + 0.7, y: 1.0, width: openW, height: doorH - 1.2))
         } else {
-            // ドアの小窓
-            ctx.setFillColor(NSColor(calibratedRed: 1.0, green: 0.86, blue: 0.56, alpha: 0.58 * warmGlow * alpha).cgColor)
+            let warmGlow = max(0.36, lighting.windowLightAlpha)
+            let winCol = cafeOpen
+                ? NSColor(calibratedRed: 1.0, green: 0.86, blue: 0.56, alpha: 0.58 * warmGlow * alpha)
+                : NSColor(calibratedRed: 0.10, green: 0.13, blue: 0.20, alpha: 0.8 * alpha)
+            ctx.setFillColor(winCol.cgColor)
             ctx.fill(CGRect(x: doorCenterX - 1.7, y: 7.8, width: 3.4, height: 4.0))
         }
 
@@ -2842,8 +2999,9 @@ final class MiniTownEngine {
         let awningH: CGFloat = 3.8
         let stripeCount = max(4, Int(shopW / 5.5))
         let stripeW = shopW / CGFloat(stripeCount)
-        let mainColor = NSColor(calibratedHue: b.shopAwningHue, saturation: 0.62, brightness: 0.78, alpha: alpha * 0.94).cgColor
-        let creamColor = NSColor(calibratedRed: 0.96, green: 0.93, blue: 0.86, alpha: alpha * 0.92).cgColor
+        let dimFactor: CGFloat = cafeOpen ? 1.0 : 0.62
+        let mainColor = NSColor(calibratedHue: b.shopAwningHue, saturation: 0.62, brightness: 0.78 * dimFactor, alpha: alpha * 0.94).cgColor
+        let creamColor = NSColor(calibratedRed: 0.96 * dimFactor, green: 0.93 * dimFactor, blue: 0.86 * dimFactor, alpha: alpha * 0.92).cgColor
         for s in 0..<stripeCount {
             let sx = shopLeft + CGFloat(s) * stripeW
             ctx.setFillColor(s % 2 == 0 ? mainColor : creamColor)
@@ -3071,6 +3229,80 @@ final class MiniTownEngine {
             ctx.setFillColor(NSColor(calibratedRed: 1.0, green: 0.24, blue: 0.20, alpha: 0.9 * alpha * lighting.headlightAlpha).cgColor)
             ctx.fillEllipse(in: CGRect(x: rearX - 1.2, y: wheelY + 3.2, width: 1.5, height: 1.5))
         }
+
+        ctx.restoreGState()
+    }
+
+    /// 街角のレトロなポール時計（時刻連動なら実時刻、手動選択時はその時間帯らしい時刻を指す）
+    private func drawStreetClock(at x: CGFloat, timeMode: TownTimeMode, in ctx: CGContext, alpha: CGFloat, lighting: TownLighting) {
+        let poleH: CGFloat = 31.0
+        let faceR: CGFloat = 5.4
+        let center = CGPoint(x: x, y: poleH + faceR)
+        let poleColor = NSColor(calibratedRed: 0.16, green: 0.19, blue: 0.25, alpha: alpha * 0.94).cgColor
+
+        ctx.saveGState()
+        ctx.setLineCap(.round)
+
+        // 鉄柱と小さな台座
+        ctx.setFillColor(poleColor)
+        ctx.fill(CGRect(x: x - 2.4, y: 0, width: 4.8, height: 2.2))
+        ctx.setStrokeColor(poleColor)
+        ctx.setLineWidth(1.6)
+        ctx.beginPath()
+        ctx.move(to: CGPoint(x: x, y: 2.0))
+        ctx.addLine(to: CGPoint(x: x, y: poleH))
+        ctx.strokePath()
+
+        // 夕方〜深夜は文字盤のまわりに淡い光暈
+        if lighting.lampGlowAlpha > 0.2, let grad = CGGradient(
+            colorsSpace: CGColorSpaceCreateDeviceRGB(),
+            colors: [
+                NSColor(calibratedRed: 1.0, green: 0.91, blue: 0.68, alpha: 0.26 * lighting.lampGlowAlpha * alpha).cgColor,
+                NSColor(calibratedRed: 1.0, green: 0.88, blue: 0.60, alpha: 0).cgColor
+            ] as CFArray,
+            locations: [0, 1]
+        ) {
+            ctx.drawRadialGradient(grad, startCenter: center, startRadius: 2, endCenter: center, endRadius: 15, options: [])
+        }
+
+        // 外枠と文字盤
+        let faceRect = CGRect(x: center.x - faceR, y: center.y - faceR, width: faceR * 2, height: faceR * 2)
+        let warm = max(0.3, lighting.lampGlowAlpha)
+        ctx.setFillColor(NSColor(calibratedRed: 0.98, green: 0.95 - 0.04 * warm, blue: 0.88 - 0.14 * warm, alpha: alpha * 0.95).cgColor)
+        ctx.fillEllipse(in: faceRect)
+        ctx.setStrokeColor(poleColor)
+        ctx.setLineWidth(1.2)
+        ctx.strokeEllipse(in: faceRect)
+
+        // 表示する時刻を決定（自動なら実時刻、手動ならその時間帯の代表的な時刻）
+        let (hourVal, minVal): (CGFloat, CGFloat) = {
+            switch timeMode {
+            case .auto:
+                let comps = Calendar.current.dateComponents([.hour, .minute], from: Date())
+                return (CGFloat((comps.hour ?? 0) % 12), CGFloat(comps.minute ?? 0))
+            case .morning: return (7, 50)
+            case .day: return (13, 15)
+            case .evening: return (17, 40)
+            case .night: return (21, 10)
+            case .lateNight: return (1, 30)
+            }
+        }()
+
+        let minAngle = (.pi * 0.5) - (minVal / 60.0) * (2 * .pi)
+        let hourAngle = (.pi * 0.5) - ((hourVal + minVal / 60.0) / 12.0) * (2 * .pi)
+
+        ctx.setStrokeColor(NSColor(calibratedWhite: 0.12, alpha: alpha * 0.95).cgColor)
+        ctx.setLineWidth(1.0)
+        ctx.beginPath()
+        ctx.move(to: center)
+        ctx.addLine(to: CGPoint(x: center.x + cos(hourAngle) * (faceR * 0.50), y: center.y + sin(hourAngle) * (faceR * 0.50)))
+        ctx.strokePath()
+
+        ctx.setLineWidth(0.75)
+        ctx.beginPath()
+        ctx.move(to: center)
+        ctx.addLine(to: CGPoint(x: center.x + cos(minAngle) * (faceR * 0.76), y: center.y + sin(minAngle) * (faceR * 0.76)))
+        ctx.strokePath()
 
         ctx.restoreGState()
     }
