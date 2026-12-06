@@ -164,7 +164,6 @@ struct WeatherSettingsSnapshot {
     var glassDropsEnabled: Bool
     var townEnabled: Bool
     var townTimeMode: TownTimeMode
-    var townVitality: CGFloat = 0.5
     var snowAccumulationEnabled: Bool
     var lite: Bool = false
     var chatEnabled: Bool = true

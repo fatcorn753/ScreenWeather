@@ -252,10 +252,6 @@ final class MiniTownEngine {
 
     private var windowToggleTimer: CGFloat = 0
     private var snowmanSpawnCooldown: CGFloat = 4.0
-    private var currentStage: Int = 1          // 0 = 静かな町, 1 = 暮らしの街, 2 = にぎやかな街
-    private var ferrisAngle: CGFloat = 0       // 観覧車の回転角
-    private var clockTowerX: CGFloat = 0
-    private var ferrisWheelX: CGFloat = 0
 
     func resize(to newSize: CGSize) {
         guard newSize.width > 100, newSize.height > 100 else { return }
@@ -321,19 +317,6 @@ final class MiniTownEngine {
         onScoopSnow: (CGFloat, CGFloat) -> Void
     ) {
         guard size.width > 0 else { return }
-
-        // 街の段階(静か/標準/にぎやか)が変わったら自然に再構成
-        let targetStage: Int = settings.townVitality < 0.35 ? 0 : (settings.townVitality < 0.72 ? 1 : 2)
-        if targetStage != currentStage {
-            currentStage = targetStage
-            generateTown(width: size.width)
-            staticVersion += 1
-        }
-        if currentStage == 2 {
-            // 1回転 約55秒のとても静かな回転
-            ferrisAngle += dt * (2 * .pi / 55.0)
-            if ferrisAngle > 2 * .pi { ferrisAngle -= 2 * .pi }
-        }
         clock += dt
         windNow = settings.wind
         dogsVisible = settings.dogsEnabled
@@ -1152,14 +1135,10 @@ final class MiniTownEngine {
         tram = TownTram(x: -120, direction: 1, speed: 52, length: 68, height: 18, active: false, cooldown: 5.0)
 
         // Background skyline layer (softer, slightly taller silhouettes)
-        clockTowerX = width * 0.22
-        ferrisWheelX = width * 0.80
-
-        let bgGapRange: ClosedRange<CGFloat> = currentStage == 0 ? 48...95 : (currentStage == 2 ? 2...16 : 4...22)
         var x: CGFloat = -10
         while x < width + 20 {
             let w = CGFloat.random(in: 42...88)
-            let h = currentStage == 0 ? CGFloat.random(in: 36...72) : CGFloat.random(in: 54...104)
+            let h = CGFloat.random(in: 54...108)
             let style: RoofStyle = Bool.random() ? .flat : (Bool.random() ? .slopedLeft : .slopedRight)
             let roofH: CGFloat = style == .flat ? 0 : CGFloat.random(in: 8...18)
             buildings.append(makeBuilding(
@@ -1168,15 +1147,14 @@ final class MiniTownEngine {
                 shade: CGFloat.random(in: 0.14...0.20),
                 depthLayer: 0
             ))
-            x += w + CGFloat.random(in: bgGapRange)
+            x += w + CGFloat.random(in: 4...22)
         }
 
         // Foreground cozy houses, shops & apartments with gaps for trees and lamps
-        let parkChance: CGFloat = currentStage == 0 ? 0.44 : (currentStage == 2 ? 0.18 : 0.22)
         x = CGFloat.random(in: 8...28)
         while x < width - 20 {
             let roll = CGFloat.random(in: 0...1)
-            if roll < parkChance {
+            if roll < 0.22 {
                 // Small park gap with tree & street lamp
                 let treeX = x + CGFloat.random(in: 14...28)
                 trees.append(TownTree(
@@ -1184,10 +1162,10 @@ final class MiniTownEngine {
                     trunkHeight: CGFloat.random(in: 14...22),
                     crownRadius: CGFloat.random(in: 12...19)
                 ))
-                x += CGFloat.random(in: currentStage == 0 ? 58...90 : 46...68)
+                x += CGFloat.random(in: 46...68)
             } else {
                 let w = CGFloat.random(in: 38...78)
-                let h = currentStage == 0 ? CGFloat.random(in: 26...52) : CGFloat.random(in: 32...74)
+                let h = CGFloat.random(in: 32...74)
                 let styles: [RoofStyle] = [.gabled, .gabled, .flat, .slopedLeft, .slopedRight]
                 let style = styles.randomElement() ?? .gabled
                 let roofH: CGFloat = style == .flat ? 0 : (style == .gabled ? CGFloat.random(in: 14...24) : CGFloat.random(in: 8...14))
@@ -1197,7 +1175,7 @@ final class MiniTownEngine {
                     shade: CGFloat.random(in: 0.08...0.13),
                     depthLayer: 1
                 ))
-                x += w + CGFloat.random(in: currentStage == 0 ? 14...36 : 6...24)
+                x += w + CGFloat.random(in: 6...24)
             }
         }
 
@@ -1225,9 +1203,8 @@ final class MiniTownEngine {
         }.shuffled()
         let awningHues: [CGFloat] = [0.02, 0.36, 0.09, 0.58] // 暖色系レンガ赤・深緑・マスタード・紺
         var placedShopXs: [CGFloat] = []
-        let maxShops = currentStage == 0 ? 1 : (width > 900 ? 2 : 1)
         for idx in shopCandidates {
-            guard placedShopXs.count < maxShops else { break }
+            guard placedShopXs.count < (width > 900 ? 2 : 1) else { break }
             let cx = buildings[idx].x + buildings[idx].width * 0.5
             if placedShopXs.contains(where: { abs($0 - cx) < 220 }) { continue }
             buildings[idx].hasShop = true
@@ -1239,8 +1216,8 @@ final class MiniTownEngine {
             placedShopXs.append(cx)
         }
 
-        // 路面電車の電停(静かな町では電停なし、標準以上で1〜2か所)
-        if currentStage >= 1 && width > 520 {
+        // 路面電車の電停(1〜2か所、木と重ならない位置に調整)
+        if width > 520 {
             let preferred: [CGFloat] = width > 900 ? [width * 0.30, width * 0.72] : [width * 0.36]
             for baseX in preferred {
                 var sx = baseX
@@ -1259,10 +1236,8 @@ final class MiniTownEngine {
             lx += CGFloat.random(in: 155...230)
         }
 
-        // Mini pedestrians (scaled gently by town stage)
-        let basePeople = max(5, min(14, Int(width / 165)))
-        let stagePeopleMult: CGFloat = currentStage == 0 ? 0.55 : (currentStage == 2 ? 1.2 : 1.0)
-        let personCount = max(3, min(16, Int(round(CGFloat(basePeople) * stagePeopleMult))))
+        // Mini pedestrians
+        let personCount = max(5, min(14, Int(width / 165)))
         let dogOwnerIndices = Set((0..<personCount).shuffled().prefix(personCount >= 8 ? 2 : 1))
         let umbrellaHues: [CGFloat] = [0.02, 0.09, 0.14, 0.56, 0.62, 0.88, 0.96]
         for idx in 0..<personCount {
@@ -1290,7 +1265,7 @@ final class MiniTownEngine {
         }
 
         // Miniature cars along the bottom road
-        let carCount = currentStage == 0 ? 1 : max(2, min(4, Int(width / 480)))
+        let carCount = max(2, min(4, Int(width / 480)))
         let carHues: [CGFloat] = [0.02, 0.58, 0.12, 0.35, 0.78]
         for idx in 0..<carCount {
             let dir: CGFloat = idx % 2 == 0 ? 1 : -1
@@ -1305,7 +1280,7 @@ final class MiniTownEngine {
         }
 
         // Cyclists gliding past on the street
-        let cyclistCount = (currentStage >= 1 && width > 900) ? 2 : 1
+        let cyclistCount = width > 900 ? 2 : 1
         let bikeHues: [CGFloat] = [0.56, 0.04, 0.38, 0.11]
         let coatHues: [CGFloat] = [0.13, 0.55, 0.04] // マスタード黄・淡ブルー・赤系レインコート
         for idx in 0..<cyclistCount {
@@ -1372,12 +1347,7 @@ final class MiniTownEngine {
         let cols = max(2, Int((width - 12) / 13))
         let rows = max(1, Int((height - 14) / 15))
         var windows: [TownWindow] = []
-        let litChance: CGFloat = {
-            let base: CGFloat = depthLayer == 1 ? 0.48 : 0.30
-            if currentStage == 0 { return base * 0.72 }
-            if currentStage == 2 { return min(0.85, base * 1.22) }
-            return base
-        }()
+        let litChance: CGFloat = depthLayer == 1 ? 0.48 : 0.30
 
         for r in 0..<rows {
             for c in 0..<cols {
@@ -1496,12 +1466,6 @@ final class MiniTownEngine {
                 staticImage = lctx.makeImage()
             }
         }
-        // 0. 成熟した街の背景ランドマーク(実時刻の時計台 & ゆっくり回る観覧車)
-        if currentStage == 2 && size.width > 640 {
-            drawClockTower(at: clockTowerX, in: ctx, alpha: alpha * 0.68, lighting: lighting)
-            drawFerrisWheel(at: ferrisWheelX, in: ctx, alpha: alpha * 0.68, lighting: lighting)
-        }
-
         if let img = staticImage {
             ctx.draw(img, in: CGRect(x: 0, y: 0, width: size.width, height: 150))
         }
@@ -3107,145 +3071,6 @@ final class MiniTownEngine {
             ctx.setFillColor(NSColor(calibratedRed: 1.0, green: 0.24, blue: 0.20, alpha: 0.9 * alpha * lighting.headlightAlpha).cgColor)
             ctx.fillEllipse(in: CGRect(x: rearX - 1.2, y: wheelY + 3.2, width: 1.5, height: 1.5))
         }
-
-        ctx.restoreGState()
-    }
-
-    // MARK: - 成熟した街の背景ランドマーク（時計台 & 観覧車）
-
-    private func drawClockTower(at cx: CGFloat, in ctx: CGContext, alpha: CGFloat, lighting: TownLighting) {
-        let towerW: CGFloat = 18.0
-        let towerH: CGFloat = 86.0
-        let spireH: CGFloat = 17.0
-        let tint = NSColor(
-            calibratedRed: min(0.5, lighting.buildingTintR * 0.95),
-            green: min(0.52, lighting.buildingTintG * 0.95),
-            blue: min(0.60, lighting.buildingTintB * 1.02),
-            alpha: alpha
-        ).cgColor
-
-        ctx.saveGState()
-        ctx.setFillColor(tint)
-
-        // 塔本体 + わずかに張り出した時計室 + とんがり屋根
-        ctx.fill(CGRect(x: cx - towerW * 0.5, y: 0, width: towerW, height: towerH))
-        ctx.fill(CGRect(x: cx - towerW * 0.5 - 1.5, y: towerH - 22, width: towerW + 3.0, height: 22))
-
-        let roof = CGMutablePath()
-        roof.move(to: CGPoint(x: cx - towerW * 0.5 - 2.2, y: towerH))
-        roof.addLine(to: CGPoint(x: cx, y: towerH + spireH))
-        roof.addLine(to: CGPoint(x: cx + towerW * 0.5 + 2.2, y: towerH))
-        roof.closeSubpath()
-        ctx.addPath(roof)
-        ctx.fillPath()
-
-        // 文字盤（夕方〜夜はほんのり温かく光る）
-        let faceCenter = CGPoint(x: cx, y: towerH - 11.0)
-        let faceR: CGFloat = 5.6
-        let glowStrength = max(0.35, lighting.windowLightAlpha)
-
-        if lighting.windowLightAlpha > 0.25, let grad = CGGradient(
-            colorsSpace: CGColorSpaceCreateDeviceRGB(),
-            colors: [
-                NSColor(calibratedRed: 1.0, green: 0.90, blue: 0.64, alpha: 0.28 * lighting.windowLightAlpha * alpha).cgColor,
-                NSColor(calibratedRed: 1.0, green: 0.86, blue: 0.56, alpha: 0).cgColor
-            ] as CFArray,
-            locations: [0, 1]
-        ) {
-            ctx.drawRadialGradient(grad, startCenter: faceCenter, startRadius: 2, endCenter: faceCenter, endRadius: 14, options: [])
-        }
-
-        ctx.setFillColor(NSColor(calibratedRed: 1.0, green: 0.93, blue: 0.74, alpha: (0.45 + 0.48 * glowStrength) * alpha).cgColor)
-        ctx.fillEllipse(in: CGRect(x: faceCenter.x - faceR, y: faceCenter.y - faceR, width: faceR * 2, height: faceR * 2))
-
-        // 実際の現在時刻を指す短針・長針
-        let comps = Calendar.current.dateComponents([.hour, .minute], from: Date())
-        let hour = CGFloat((comps.hour ?? 0) % 12)
-        let minute = CGFloat(comps.minute ?? 0)
-        let minAngle = (.pi * 0.5) - (minute / 60.0) * (2 * .pi)
-        let hourAngle = (.pi * 0.5) - ((hour + minute / 60.0) / 12.0) * (2 * .pi)
-
-        ctx.setStrokeColor(NSColor(calibratedWhite: 0.14, alpha: alpha * 0.92).cgColor)
-        ctx.setLineCap(.round)
-        ctx.setLineWidth(1.0)
-        ctx.beginPath()
-        ctx.move(to: faceCenter)
-        ctx.addLine(to: CGPoint(x: faceCenter.x + cos(hourAngle) * (faceR * 0.52), y: faceCenter.y + sin(hourAngle) * (faceR * 0.52)))
-        ctx.strokePath()
-
-        ctx.setLineWidth(0.75)
-        ctx.beginPath()
-        ctx.move(to: faceCenter)
-        ctx.addLine(to: CGPoint(x: faceCenter.x + cos(minAngle) * (faceR * 0.78), y: faceCenter.y + sin(minAngle) * (faceR * 0.78)))
-        ctx.strokePath()
-
-        ctx.restoreGState()
-    }
-
-    private func drawFerrisWheel(at cx: CGFloat, in ctx: CGContext, alpha: CGFloat, lighting: TownLighting) {
-        let center = CGPoint(x: cx, y: 64.0)
-        let r: CGFloat = 28.0
-        let strutColor = NSColor(
-            calibratedRed: min(0.55, lighting.buildingTintR * 1.05),
-            green: min(0.58, lighting.buildingTintG * 1.05),
-            blue: min(0.68, lighting.buildingTintB * 1.15),
-            alpha: alpha * 0.92
-        ).cgColor
-
-        ctx.saveGState()
-        ctx.setLineCap(.round)
-        ctx.setStrokeColor(strutColor)
-
-        // A字型の支柱
-        ctx.setLineWidth(1.8)
-        ctx.beginPath()
-        ctx.move(to: CGPoint(x: cx - 18, y: 0))
-        ctx.addLine(to: center)
-        ctx.addLine(to: CGPoint(x: cx + 18, y: 0))
-        ctx.strokePath()
-
-        // 外輪と内輪
-        ctx.setLineWidth(1.3)
-        ctx.strokeEllipse(in: CGRect(x: center.x - r, y: center.y - r, width: r * 2, height: r * 2))
-        ctx.setLineWidth(0.75)
-        ctx.strokeEllipse(in: CGRect(x: center.x - r * 0.68, y: center.y - r * 0.68, width: r * 1.36, height: r * 1.36))
-
-        // スポーク + 常に垂直にぶら下がるゴンドラ(10基)
-        let spokeCount = 10
-        let lampOn = lighting.windowLightAlpha > 0.25
-        for i in 0..<spokeCount {
-            let ang = ferrisAngle + CGFloat(i) * (2 * .pi / CGFloat(spokeCount))
-            let px = center.x + cos(ang) * r
-            let py = center.y + sin(ang) * r
-
-            ctx.setStrokeColor(strutColor)
-            ctx.setLineWidth(0.65)
-            ctx.beginPath()
-            ctx.move(to: center)
-            ctx.addLine(to: CGPoint(x: px, y: py))
-            ctx.strokePath()
-
-            // ゴンドラ本体（外輪から下に小さくぶら下がる）
-            let gondolaRect = CGRect(x: px - 2.0, y: py - 3.6, width: 4.0, height: 3.4)
-            ctx.setFillColor(strutColor)
-            ctx.addPath(CGPath(roundedRect: gondolaRect, cornerWidth: 1.0, cornerHeight: 1.0, transform: nil))
-            ctx.fillPath()
-
-            // 夕方〜夜はゴンドラに淡い暖色灯が灯る
-            if lampOn {
-                ctx.setFillColor(NSColor(
-                    calibratedRed: 1.0,
-                    green: 0.88,
-                    blue: 0.58,
-                    alpha: (0.48 + 0.32 * lighting.windowLightAlpha) * alpha
-                ).cgColor)
-                ctx.fill(CGRect(x: px - 1.2, y: py - 2.5, width: 2.4, height: 1.4))
-            }
-        }
-
-        // ハブ中心
-        ctx.setFillColor(strutColor)
-        ctx.fillEllipse(in: CGRect(x: center.x - 2.4, y: center.y - 2.4, width: 4.8, height: 4.8))
 
         ctx.restoreGState()
     }

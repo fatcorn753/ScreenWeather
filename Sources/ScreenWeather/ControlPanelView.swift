@@ -147,29 +147,6 @@ struct ControlPanelView: View {
 
                     DisclosureGroup(isExpanded: $showTownDetail) {
                         VStack(alignment: .leading, spacing: 6) {
-                            HStack {
-                                Text("街のにぎわい")
-                                    .font(.caption)
-                                Spacer()
-                                Text(state.townStageLabel)
-                                    .font(.caption2)
-                                    .foregroundStyle(.secondary)
-                            }
-                            Picker("街のにぎわい", selection: $state.townGrowthMode) {
-                                ForEach(TownGrowthMode.allCases) { mode in
-                                    Text(mode.rawValue).tag(mode)
-                                }
-                            }
-                            .pickerStyle(.segmented)
-                            .labelsHidden()
-                            .controlSize(.small)
-
-                            if state.townGrowthMode == .auto {
-                                Text("集中タイマーや利用時間でゆっくり育ちます（\(Int(state.townGrowthProgress * 100))%）")
-                                    .font(.caption2)
-                                    .foregroundStyle(.tertiary)
-                            }
-
                             switchRow("立ち話・電停での乗り降り", isOn: $state.townChatEnabled)
                             switchRow("犬の散歩", isOn: $state.townDogsEnabled)
                             switchRow("屋根の上の猫", isOn: $state.townCatsEnabled)
