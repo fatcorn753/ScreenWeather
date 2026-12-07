@@ -2322,88 +2322,66 @@ extension MiniTownEngine {
         let curtainProgress: CGFloat // 0 = 開, 1 = ほぼ閉
         let moodPink: CGFloat        // 0 = 温かなアンバー, 1 = ローズピンク
         let isDark: Bool
-        let showHeart: Bool
-        let heartAge: CGFloat
 
         switch variant {
         case 0:
-            // パターン0: 乾杯 → カーテン＆寄り添い＋ハート → パッと消灯 → 退室前に点灯
+            // パターン0: 乾杯 → カーテン＆寄り添い → パッと消灯 → 退室前に点灯
             if t < 4.0 {
                 stage = .toast
                 curtainProgress = 0.15
                 moodPink = 0.15
                 isDark = false
-                showHeart = false
-                heartAge = 0
             } else if t < 8.5 {
                 stage = .cuddle
                 curtainProgress = min(0.82, 0.15 + (t - 4.0) * 0.45)
                 moodPink = min(1.0, 0.15 + (t - 4.0) * 0.6)
                 isDark = false
-                showHeart = t > 5.0 && t < 8.2
-                heartAge = max(0, t - 5.0)
             } else if t < 12.2 {
                 stage = .lightsOut
                 curtainProgress = 0.85
                 moodPink = 1.0
                 isDark = true
-                showHeart = false
-                heartAge = 0
             } else {
                 stage = .cuddle
                 curtainProgress = 0.35
                 moodPink = 0.3
                 isDark = false
-                showHeart = false
-                heartAge = 0
             }
         case 1:
-            // パターン1: カーテンをすっと閉める → 寄り添い＋ハート → 消灯
+            // パターン1: カーテンをすっと閉める → 寄り添い → 消灯
             if t < 3.2 {
                 stage = .closingCurtain
                 curtainProgress = min(0.88, max(0.05, (t - 0.8) / 2.2))
                 moodPink = min(1.0, t / 3.0)
                 isDark = false
-                showHeart = false
-                heartAge = 0
             } else if t < 8.5 {
                 stage = .cuddle
                 curtainProgress = 0.88
                 moodPink = 1.0
                 isDark = false
-                showHeart = t > 3.8 && t < 8.0
-                heartAge = max(0, t - 3.8)
             } else {
                 stage = .lightsOut
                 curtainProgress = 0.90
                 moodPink = 1.0
                 isDark = true
-                showHeart = false
-                heartAge = 0
             }
         default:
-            // パターン2: 窓辺で夜景を眺める → 乾杯 → 寄り添い＋ハート
+            // パターン2: 窓辺で夜景を眺める → 乾杯 → 寄り添い
             if t < 4.2 {
                 stage = .windowView
                 curtainProgress = 0.08
                 moodPink = 0.25
                 isDark = false
-                showHeart = false
-                heartAge = 0
             } else if t < 8.2 {
                 stage = .toast
                 curtainProgress = 0.20
                 moodPink = 0.55
                 isDark = false
-                showHeart = false
-                heartAge = 0
             } else {
                 stage = .cuddle
                 curtainProgress = min(0.75, 0.20 + (t - 8.2) * 0.35)
                 moodPink = 1.0
                 isDark = false
-                showHeart = t > 9.0
-                heartAge = max(0, t - 9.0)
             }
         }
 
@@ -2573,17 +2551,6 @@ extension MiniTownEngine {
         ctx.setStrokeColor(NSColor(calibratedRed: 0.20, green: 0.14, blue: 0.24, alpha: alpha * 0.9).cgColor)
         ctx.setLineWidth(0.8)
         ctx.stroke(winRect)
-
-        // 6. 寄り添い中に窓からぽわっと浮かぶ小さなピンクのハート
-        if showHeart {
-            let cycle = heartAge.truncatingRemainder(dividingBy: 2.6) / 2.6 // 0...1
-            let hAlpha = sin(cycle * .pi) * alpha * 0.85
-            if hAlpha > 0.05 {
-                let hx = winRect.midX + sin(cycle * .pi * 2.0) * 1.8
-                let hy = winRect.maxY + 2.0 + cycle * 9.0
-                drawMiniHeart(at: CGPoint(x: hx, y: hy), size: 3.4, in: ctx, alpha: hAlpha)
-            }
-        }
     }
 
     /// ネオン街の看板（文字なし・縦型ネオン看板 & ハート型ネオン、夕方〜深夜に点灯＋かすかな明滅）
