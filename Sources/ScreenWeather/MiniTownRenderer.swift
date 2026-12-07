@@ -154,7 +154,7 @@ extension MiniTownEngine {
                 let dogGround = min(14, groundSnowHeight(person.dogX) * 0.65)
                 drawDog(person, groundY: dogGround, in: ctx, alpha: personAlpha, weather: weather)
             }
-            drawPerson(person, groundY: groundY, in: ctx, alpha: personAlpha, weather: weather, daylightRim: daylightRim)
+            drawPerson(person, groundY: groundY, in: ctx, alpha: personAlpha, weather: weather, daylightRim: daylightRim, nightGlow: lighting.lampGlowAlpha)
             if person.hasDog {
                 let dogGround = min(14, groundSnowHeight(person.dogX) * 0.65)
                 drawLeash(person, personGroundY: groundY, dogGroundY: dogGround, in: ctx, alpha: personAlpha, weather: weather)
@@ -526,7 +526,7 @@ extension MiniTownEngine {
         ctx.restoreGState()
     }
 
-    private func drawPerson(_ p: TownPerson, groundY: CGFloat, in ctx: CGContext, alpha: CGFloat, weather: WeatherType, daylightRim: CGFloat = 0) {
+    private func drawPerson(_ p: TownPerson, groundY: CGFloat, in ctx: CGContext, alpha: CGFloat, weather: WeatherType, daylightRim: CGFloat = 0, nightGlow: CGFloat = 0) {
         let baseX = p.x
         let baseY = groundY
         let h = p.height
@@ -548,9 +548,11 @@ extension MiniTownEngine {
         ctx.setLineCap(.round)
         ctx.setLineJoin(.round)
 
+        let usingPhone = p.phoneTimer > 0 && !p.isShoveling && !p.isSweeping && p.buildingSnowmanID == nil && !chatting && sit < 0.1
         // Slight lean forward in snow/blizzard or when shoveling
         let shovelLean: CGFloat = p.isShoveling ? p.direction * (1.8 + cos(p.shovelPhase) * 1.4) : 0
         var leanX: CGFloat = p.isShoveling ? shovelLean : (weather.isSnowy ? p.direction * 1.6 : 0)
+        if usingPhone { leanX += p.direction * 0.85 }
         if p.isSweeping { leanX = p.direction * (1.3 + sin(p.sweepPhase) * 1.0) }
         if p.tipsyTimer > 0 && !still { leanX += sin(p.walkPhase * 0.65) * 2.0 }
         leanX += p.direction * (nod * 0.9 + bowT * 2.4)
@@ -559,7 +561,7 @@ extension MiniTownEngine {
 
         let hipY = baseY + h * 0.40 * (1 - 0.55 * sit) + bob
         let shoulderY = baseY + h * (0.76 - 0.20 * sit) + bob - bowT * 0.8
-        let headY = baseY + h * (0.90 - 0.22 * sit) + bob - nod * 0.9 - bowT * 1.6
+        let headY = baseY + h * (0.90 - 0.22 * sit) + bob - nod * 0.9 - bowT * 1.6 - (usingPhone ? 0.65 : 0)
 
         // Legs (slightly lifted shade so dark backgrounds don't swallow silhouettes at night)
         ctx.setStrokeColor(NSColor(calibratedRed: 0.22, green: 0.25, blue: 0.34, alpha: alpha * 0.95).cgColor)
@@ -607,6 +609,43 @@ extension MiniTownEngine {
             ctx.addPath(coat)
             ctx.strokePath()
             ctx.strokeEllipse(in: headRect)
+        }
+
+        // 歩きスマホ（手元の小さな光る画面＋顔まわりを照らす淡い青白い光）
+        if usingPhone {
+            let phoneX = baseX + leanX + p.direction * 3.8
+            let phoneY = shoulderY - 1.4
+
+            // 画面から顔へ伸びる淡い青白い光（夜〜深夜ほどくっきり）
+            let glowStrength = 0.35 + 0.65 * nightGlow
+            let glowCenter = CGPoint(x: phoneX - p.direction * 0.8, y: phoneY + 1.4)
+            if let grad = CGGradient(
+                colorsSpace: CGColorSpaceCreateDeviceRGB(),
+                colors: [
+                    NSColor(calibratedRed: 0.70, green: 0.88, blue: 1.0, alpha: 0.46 * glowStrength * alpha).cgColor,
+                    NSColor(calibratedRed: 0.62, green: 0.84, blue: 1.0, alpha: 0.14 * glowStrength * alpha).cgColor,
+                    NSColor(calibratedRed: 0.55, green: 0.80, blue: 1.0, alpha: 0.0).cgColor
+                ] as CFArray,
+                locations: [0.0, 0.45, 1.0]
+            ) {
+                ctx.drawRadialGradient(grad, startCenter: glowCenter, startRadius: 0.4, endCenter: glowCenter, endRadius: 7.5, options: [])
+            }
+
+            // スマホを持つ腕
+            ctx.setStrokeColor(NSColor(calibratedRed: 0.21, green: 0.24, blue: 0.34, alpha: alpha * 0.95).cgColor)
+            ctx.setLineWidth(1.2)
+            ctx.beginPath()
+            ctx.move(to: CGPoint(x: baseX + leanX + p.direction * 0.8, y: shoulderY - 0.8))
+            ctx.addLine(to: CGPoint(x: phoneX - p.direction * 0.4, y: phoneY - 0.4))
+            ctx.strokePath()
+
+            // 小さな光るスマホ画面（少し傾けて持つ）
+            ctx.saveGState()
+            ctx.translateBy(x: phoneX, y: phoneY)
+            ctx.rotate(by: -p.direction * 0.45)
+            ctx.setFillColor(NSColor(calibratedRed: 0.84, green: 0.95, blue: 1.0, alpha: (0.78 + 0.20 * nightGlow) * alpha).cgColor)
+            ctx.fill(CGRect(x: -0.65, y: -1.15, width: 1.3, height: 2.3))
+            ctx.restoreGState()
         }
 
         // 相合い傘カップル：すぐ隣にもう1人が寄り添って歩く（雨の日は1本の大きめ傘を2人でシェア！）

@@ -159,6 +159,9 @@ struct TownPerson {
     var shopCooldown: CGFloat = 0
     // (7) 雨の日に相合い傘で歩く2人組
     var isCouple: Bool = false
+    // (8) 歩きスマホ（画面の青い光で顔がほんのり照らされる）
+    var phoneTimer: CGFloat = 0
+    var phoneCooldown: CGFloat = 0
 }
 
 struct TownCyclist {

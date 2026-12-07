@@ -215,6 +215,13 @@ final class MiniTownEngine {
             p.idlePhase += dt * 1.3
             p.chatCooldown = max(0, p.chatCooldown - dt)
             p.shopCooldown = max(0, p.shopCooldown - dt)
+            p.phoneCooldown = max(0, p.phoneCooldown - dt)
+            if p.phoneTimer > 0 {
+                p.phoneTimer = max(0, p.phoneTimer - dt)
+                if wantsUmbrella || p.isInShop || p.isEnteringShop || p.isRiding || p.isBoarding || p.chatPartnerID != nil || p.isShoveling || p.isSweeping {
+                    p.phoneTimer = 0
+                }
+            }
             if p.bagTimer > 0 { p.bagTimer = max(0, p.bagTimer - dt) }
             if p.tipsyTimer > 0 { p.tipsyTimer = max(0, p.tipsyTimer - dt) }
             p.sitBlend += ((p.isSitting ? 1.0 : 0.0) - p.sitBlend) * min(1, dt * 4.0)
@@ -514,10 +521,23 @@ final class MiniTownEngine {
                 } else if p.sitBlend >= 0.2 {
                     p.standing = true
                 } else if p.buildingSnowmanID == nil && !p.isShoveling {
-                    if !settings.weather.isRainy && CGFloat.random(in: 0...1) < dt * 0.06 {
+                    // ときどき歩きスマホを始める（同時に最大2人まで）
+                    if !p.isCouple && !p.hasDog && !wantsUmbrella && p.phoneTimer <= 0 && p.phoneCooldown <= 0
+                        && p.bagTimer <= 0 && p.tipsyTimer <= 0 && p.startledTimer <= 0
+                        && people.filter({ $0.phoneTimer > 0 }).count < 2
+                        && CGFloat.random(in: 0...1) < dt * 0.09 {
+                        p.phoneTimer = CGFloat.random(in: 10.0...18.0)
+                        p.phoneCooldown = CGFloat.random(in: 24.0...44.0)
+                    }
+
+                    // 歩きスマホ中に街灯にぶつかりそうになると、一瞬ハッとして立ち止まってしまう
+                    if p.phoneTimer > 0 && lamps.contains(where: { abs($0.x - (p.x + p.direction * 4.2)) < 2.2 }) {
+                        p.phoneTimer = 0
+                        p.pauseTimer = 0.65
+                    } else if !settings.weather.isRainy && p.phoneTimer <= 0 && CGFloat.random(in: 0...1) < dt * 0.06 {
                         p.pauseTimer = CGFloat.random(in: 1.5...3.5)
                     } else {
-                        let rushMult: CGFloat = p.startledTimer > 0 ? 1.55 : (p.tipsyTimer > 0 ? 0.78 : 1.0)
+                        let rushMult: CGFloat = p.startledTimer > 0 ? 1.55 : (p.phoneTimer > 0 ? 0.72 : (p.tipsyTimer > 0 ? 0.78 : 1.0))
                         let speed = p.baseSpeed * weatherSpeedMult * rushMult
                         p.x += p.direction * speed * dt
                         p.walkPhase += dt * (speed * 0.28)
