@@ -57,13 +57,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     private func setupHotKey() {
-        // Cmd + Shift + W toggles weather On / Off from anywhere
+        // Cmd + Shift + W toggles the entire app overlay On / Off from anywhere
         hotKey = GlobalHotKey { [weak self] in
-            self?.state.toggleOnOff()
+            self?.state.toggleAppEnabled()
         }
     }
 
     private func setupObservers() {
+        state.$isAppEnabled
+            .receive(on: RunLoop.main)
+            .sink { [weak self] enabled in
+                self?.applyAppEnabled(enabled)
+            }
+            .store(in: &cancellables)
+
         state.$weather
             .receive(on: RunLoop.main)
             .sink { [weak self] weather in
@@ -158,12 +165,27 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private func updateStatusIcon(for weather: WeatherType) {
         guard let button = statusItem.button else { return }
         let config = NSImage.SymbolConfiguration(pointSize: 14, weight: .medium)
-        let image = NSImage(systemSymbolName: weather.symbolName, accessibilityDescription: "ScreenWeather")?
+        let symbol = state.isAppEnabled ? weather.symbolName : "power"
+        let image = NSImage(systemSymbolName: symbol, accessibilityDescription: "ScreenWeather")?
             .withSymbolConfiguration(config)
         image?.isTemplate = true
         button.image = image
+        button.appearsDisabled = !state.isAppEnabled
         button.title = ""
         button.imagePosition = .imageOnly
+    }
+
+    private func applyAppEnabled(_ enabled: Bool) {
+        updateStatusIcon(for: state.weather)
+        for window in overlayWindows {
+            if enabled {
+                window.canvasView.startLoopIfNeeded()
+                window.orderFrontRegardless()
+            } else {
+                window.canvasView.stopLoop()
+                window.orderOut(nil)
+            }
+        }
     }
 
     private func setupOverlays() {
@@ -176,7 +198,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         overlayWindows.removeAll { w in !screens.contains(where: { $0.frame == w.targetScreen.frame }) }
         for screen in screens where !overlayWindows.contains(where: { $0.targetScreen.frame == screen.frame }) {
             let window = WeatherOverlayWindow(screen: screen, state: state)
-            window.orderFrontRegardless()
+            if state.isAppEnabled {
+                window.orderFrontRegardless()
+            } else {
+                window.canvasView.stopLoop()
+                window.orderOut(nil)
+            }
             overlayWindows.append(window)
         }
     }

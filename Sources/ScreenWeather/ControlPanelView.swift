@@ -38,20 +38,27 @@ struct ControlPanelView: View {
                     .help("現在の天気を再取得")
                 }
                 Button {
-                    state.toggleOnOff()
+                    state.toggleAppEnabled()
                 } label: {
                     Image(systemName: "power")
                         .font(.system(size: 12, weight: .semibold))
-                        .foregroundStyle(state.weather == .off ? Color.secondary : Color.primary)
+                        .foregroundStyle(state.isAppEnabled ? Color.primary : Color.secondary)
                         .padding(5)
                         .background(
                             Circle()
-                                .fill(state.weather == .off ? Color.primary.opacity(0.05) : Color.primary.opacity(0.16))
+                                .fill(state.isAppEnabled ? Color.primary.opacity(0.16) : Color.primary.opacity(0.04))
+                        )
+                        .overlay(
+                            Circle()
+                                .strokeBorder(state.isAppEnabled ? Color.primary.opacity(0.45) : Color.primary.opacity(0.10), lineWidth: 0.9)
                         )
                 }
                 .buttonStyle(.plain)
-                .help(state.weather == .off ? "天候をオン（⌘⇧W）" : "天候をオフ（⌘⇧W）")
+                .help(state.isAppEnabled ? "アプリを一時停止（⌘⇧W）" : "アプリを再開（⌘⇧W）")
             }
+
+            // Main controls (dimmed & disabled when app master power is off)
+            VStack(alignment: .leading, spacing: 12) {
 
             // 3x3 Monochrome Weather Grid
             LazyVGrid(columns: weatherColumns, spacing: 6) {
@@ -215,6 +222,9 @@ struct ControlPanelView: View {
                     isOn: $state.lightModeEnabled
                 )
             }
+            }
+            .disabled(!state.isAppEnabled)
+            .opacity(state.isAppEnabled ? 1.0 : 0.35)
 
             // Contextual one-shot action + footer icons
             HStack(spacing: 6) {

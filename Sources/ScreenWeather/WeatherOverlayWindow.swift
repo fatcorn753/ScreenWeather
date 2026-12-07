@@ -103,6 +103,12 @@ final class WeatherCanvasView: NSView {
         renderTimer = nil
     }
 
+    func startLoopIfNeeded() {
+        if renderTimer == nil {
+            startLoop()
+        }
+    }
+
     private func startLoop() {
         lastFrameTime = CACurrentMediaTime()
         loopIsLite = effectiveLite

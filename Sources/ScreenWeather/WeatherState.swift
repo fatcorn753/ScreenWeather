@@ -53,6 +53,7 @@ enum TownTimeMode: String, CaseIterable, Identifiable {
 @MainActor
 final class WeatherState: ObservableObject {
     private enum Keys {
+        static let appEnabled = "sw.appEnabled"
         static let weather = "sw.weather"
         static let lastActiveWeather = "sw.lastActiveWeather"
         static let intensity = "sw.intensity"
@@ -72,6 +73,11 @@ final class WeatherState: ObservableObject {
 
     private let defaults = UserDefaults.standard
     private var isInitializing = true
+
+    /// アプリ全体のマスター電源（オフ時はオーバーレイ非表示＆描画ループ完全停止）
+    @Published var isAppEnabled: Bool = true {
+        didSet { if !isInitializing { defaults.set(isAppEnabled, forKey: Keys.appEnabled) } }
+    }
 
     @Published var weather: WeatherType = .rain {
         didSet {
@@ -156,6 +162,9 @@ final class WeatherState: ObservableObject {
     }
 
     private func loadSavedSettings() {
+        if defaults.object(forKey: Keys.appEnabled) != nil {
+            isAppEnabled = defaults.bool(forKey: Keys.appEnabled)
+        }
         if let raw = defaults.string(forKey: Keys.weather), let w = WeatherType(rawValue: raw) {
             weather = w
         }
@@ -239,6 +248,10 @@ final class WeatherState: ObservableObject {
             intensity = 0.6
             wind = 0.0
         }
+    }
+
+    func toggleAppEnabled() {
+        isAppEnabled.toggle()
     }
 
     func toggleOnOff() {
