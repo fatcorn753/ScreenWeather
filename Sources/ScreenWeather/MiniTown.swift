@@ -839,8 +839,12 @@ final class MiniTownEngine {
             }
         }
 
-        // 4. Update cars & shop doors / cafe guests
-        for i in 0..<buildings.count where buildings[i].hasShop {
+        // 4. Update cars & shop doors / cafe guests / family house animation
+        for i in 0..<buildings.count {
+            if buildings[i].isFamilyHouse {
+                buildings[i].familyPhase += dt
+            }
+            guard buildings[i].hasShop else { continue }
             let someoneAtDoor = people.contains { ($0.isEnteringShop || $0.isExitingShop) && $0.shopBuildingIndex == i }
             if !someoneAtDoor {
                 buildings[i].shopDoorOpen = max(0, buildings[i].shopDoorOpen - dt * 3.5)
@@ -1793,6 +1797,22 @@ final class MiniTownEngine {
             buildings[idx].shopCafePhase = CGFloat.random(in: 0...(2 * .pi))
             buildings[idx].shopResidentTimer = CGFloat.random(in: 18...34)
             placedShopXs.append(cx)
+        }
+
+        // いつもの街に1軒だけ、4つの窓から家族の生活が見える2階建て住宅を配置
+        if !isNeon {
+            let familyCandidates = buildings.indices.filter { idx in
+                let b = buildings[idx]
+                return b.depthLayer == 1 && !b.hasShop && b.width >= 56 && b.height >= 48
+                    && b.x > 60 && (b.x + b.width) < (width - 60)
+            }
+            let chosenIdx = familyCandidates.first(where: { buildings[$0].roofStyle == .gabled })
+                ?? familyCandidates.max(by: { buildings[$0].width * buildings[$0].height < buildings[$1].width * buildings[$1].height })
+            if let fIdx = chosenIdx {
+                buildings[fIdx].isFamilyHouse = true
+                buildings[fIdx].familyPhase = CGFloat.random(in: 0...(2 * .pi))
+                buildings[fIdx].hasClothesline = false
+            }
         }
 
         // ネオン街の看板（文字なし・縦型ネオン看板 & ハート型ネオン）

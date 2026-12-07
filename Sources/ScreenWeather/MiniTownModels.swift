@@ -74,6 +74,9 @@ struct TownBuilding {
     var shopCafePhase: CGFloat = 0     // コーヒーを飲む・話すアニメーション位相
     var shopResidentTimer: CGFloat = 20
     var hotelSceneVariant: Int = 0     // ホテル入店時の窓ミニストーリー種別 (0...2)
+    // (7) 家族の生活が4つの窓から見える2階建て住宅（いつもの街に1軒）
+    var isFamilyHouse: Bool = false
+    var familyPhase: CGFloat = 0
 
     var roofTopY: CGFloat {
         height + roofHeight

@@ -102,6 +102,9 @@ extension MiniTownEngine {
                 }()
                 drawShopfront(b, inShopCount: inShopCount, isOpen: isOpen, weather: weather, in: ctx, alpha: alpha * 0.92, lighting: lighting)
             }
+            if b.isFamilyHouse {
+                drawFamilyHouseWindows(b, hour: displayHour, in: ctx, alpha: alpha * 0.94, lighting: lighting)
+            }
         }
         drawSmoke(in: ctx, alpha: alpha)
         ctx.setAlpha(1)
@@ -229,8 +232,8 @@ extension MiniTownEngine {
             ctx.strokePath()
         }
 
-        // Lit windows
-        if b.cols > 0 && b.rows > 0 {
+        // Lit windows (家族の生活が見える家は動的レイヤーで4部屋を描くのでスキップ)
+        if !b.isFamilyHouse && b.cols > 0 && b.rows > 0 {
             let padX: CGFloat = 6
             let padY: CGFloat = 8
             let usableW = max(4, b.width - padX * 2)
@@ -2681,6 +2684,421 @@ extension MiniTownEngine {
         ctx.setStrokeColor(NSColor(calibratedRed: 0.20, green: 0.14, blue: 0.24, alpha: alpha * 0.9).cgColor)
         ctx.setLineWidth(0.8)
         ctx.stroke(winRect)
+    }
+
+    // MARK: - 家族の生活が見える2階建て住宅（4部屋のシルエット窓）
+
+    private func drawFamilyHouseWindows(
+        _ b: TownBuilding,
+        hour rawHour: CGFloat,
+        in ctx: CGContext,
+        alpha: CGFloat,
+        lighting: TownLighting
+    ) {
+        let hMod = rawHour.truncatingRemainder(dividingBy: 24.0)
+        let hour = hMod < 0 ? hMod + 24.0 : hMod
+        let phase = b.familyPhase
+
+        let padX: CGFloat = 4.5
+        let midGapX: CGFloat = 4.0
+        let totalW = b.width - padX * 2 - midGapX
+        guard totalW >= 32, b.height >= 42 else { return }
+
+        let wL = totalW * 0.52
+        let wR = totalW * 0.48
+        let y1: CGFloat = 5.0
+        let h1 = min(17.0, max(12.5, (b.height - 15.0) * 0.50))
+        let y2 = y1 + h1 + 5.5
+        let h2 = min(16.5, max(11.5, b.height - y2 - 4.5))
+
+        let kitchenRect = CGRect(x: b.x + padX, y: y1, width: wL, height: h1)
+        let livingRect  = CGRect(x: b.x + padX + wL + midGapX, y: y1, width: wR, height: h1)
+        let bathRect    = CGRect(x: b.x + padX, y: y2, width: wL, height: h2)
+        let studyRect   = CGRect(x: b.x + padX + wL + midGapX, y: y2, width: wR, height: h2)
+
+        ctx.saveGState()
+        ctx.setLineCap(.round)
+        ctx.setLineJoin(.round)
+
+        drawKitchenDiningRoom(rect: kitchenRect, hour: hour, phase: phase, in: ctx, alpha: alpha, lighting: lighting)
+        drawLivingTVRoom(rect: livingRect, hour: hour, phase: phase, in: ctx, alpha: alpha, lighting: lighting)
+        drawBathroomShowerRoom(rect: bathRect, hour: hour, phase: phase, in: ctx, alpha: alpha, lighting: lighting)
+        drawStudyDeskRoom(rect: studyRect, hour: hour, phase: phase, in: ctx, alpha: alpha, lighting: lighting)
+
+        ctx.restoreGState()
+    }
+
+    private func drawHouseWindowFrame(_ rect: CGRect, isLit: Bool, in ctx: CGContext, alpha: CGFloat) {
+        ctx.setStrokeColor(NSColor(calibratedRed: 0.24, green: 0.19, blue: 0.16, alpha: alpha * 0.92).cgColor)
+        ctx.setLineWidth(0.9)
+        ctx.stroke(rect)
+
+        ctx.setStrokeColor(NSColor(calibratedRed: 0.24, green: 0.19, blue: 0.16, alpha: alpha * (isLit ? 0.45 : 0.65)).cgColor)
+        ctx.setLineWidth(0.55)
+        ctx.beginPath()
+        ctx.move(to: CGPoint(x: rect.midX, y: rect.minY))
+        ctx.addLine(to: CGPoint(x: rect.midX, y: rect.maxY))
+        ctx.strokePath()
+
+        ctx.setFillColor(NSColor(calibratedRed: 0.28, green: 0.23, blue: 0.20, alpha: alpha * 0.90).cgColor)
+        ctx.fill(CGRect(x: rect.minX - 0.8, y: rect.minY - 1.1, width: rect.width + 1.6, height: 1.1))
+    }
+
+    /// 1階 左：キッチン＆ダイニング（朝・夕方は料理＆湯気、夜は家族3人で食卓＆談笑、昼はお茶、深夜は消灯）
+    private func drawKitchenDiningRoom(
+        rect: CGRect,
+        hour: CGFloat,
+        phase: CGFloat,
+        in ctx: CGContext,
+        alpha: CGFloat,
+        lighting: TownLighting
+    ) {
+        let isCooking = (hour >= 6.0 && hour < 8.8) || (hour >= 16.2 && hour < 19.2)
+        let isDinner  = (hour >= 19.2 && hour < 22.8)
+        let isDayTea  = (hour >= 8.8 && hour < 16.2)
+        let isLit = isCooking || isDinner || isDayTea
+
+        if isLit {
+            let glow = max(0.38, lighting.windowLightAlpha)
+            if lighting.lampGlowAlpha > 0.15, let g = CGGradient(
+                colorsSpace: CGColorSpaceCreateDeviceRGB(),
+                colors: [
+                    NSColor(calibratedRed: 1.0, green: 0.84, blue: 0.50, alpha: 0.22 * glow * alpha).cgColor,
+                    NSColor(calibratedRed: 1.0, green: 0.78, blue: 0.42, alpha: 0).cgColor
+                ] as CFArray,
+                locations: [0, 1]
+            ) {
+                let c = CGPoint(x: rect.midX, y: rect.midY)
+                ctx.drawRadialGradient(g, startCenter: c, startRadius: 1, endCenter: c, endRadius: rect.width * 0.95, options: [])
+            }
+            ctx.setFillColor(NSColor(calibratedRed: 1.0, green: 0.87, blue: 0.58, alpha: (0.56 + 0.36 * glow) * alpha).cgColor)
+            ctx.fill(rect)
+        } else {
+            ctx.setFillColor(NSColor(calibratedRed: 0.11, green: 0.13, blue: 0.18, alpha: alpha * 0.88).cgColor)
+            ctx.fill(rect)
+            drawHouseWindowFrame(rect, isLit: false, in: ctx, alpha: alpha)
+            return
+        }
+
+        ctx.saveGState()
+        ctx.clip(to: rect)
+        let sil = NSColor(calibratedRed: 0.20, green: 0.14, blue: 0.11, alpha: 0.84 * alpha).cgColor
+
+        if isCooking {
+            let counterY = rect.minY + 5.0
+            ctx.setFillColor(NSColor(calibratedRed: 0.34, green: 0.22, blue: 0.15, alpha: 0.85 * alpha).cgColor)
+            ctx.fill(CGRect(x: rect.minX, y: rect.minY, width: rect.width * 0.58, height: 5.0))
+
+            let stoveX = rect.minX + rect.width * 0.28
+            let flicker = 0.7 + 0.3 * sin(phase * 11.0)
+            ctx.setFillColor(NSColor(calibratedRed: 1.0, green: 0.52, blue: 0.16, alpha: 0.90 * flicker * alpha).cgColor)
+            ctx.fillEllipse(in: CGRect(x: stoveX - 1.4, y: counterY - 0.2, width: 2.8, height: 1.6))
+
+            let toss = max(0, sin(phase * 3.8)) * 1.1
+            let panY = counterY + 1.2 + toss
+            ctx.setFillColor(NSColor(calibratedWhite: 0.14, alpha: 0.92 * alpha).cgColor)
+            ctx.fill(CGRect(x: stoveX - 2.3, y: panY, width: 4.6, height: 1.2))
+
+            ctx.setStrokeColor(NSColor(calibratedWhite: 1.0, alpha: 0.65 * alpha).cgColor)
+            ctx.setLineWidth(0.75)
+            for k in 0..<2 {
+                let sx = stoveX - 1.0 + CGFloat(k) * 2.0
+                let sway = sin(phase * 2.6 + CGFloat(k) * 2.1) * 1.0
+                ctx.beginPath()
+                ctx.move(to: CGPoint(x: sx, y: panY + 1.5))
+                ctx.addQuadCurve(to: CGPoint(x: sx + sway, y: panY + 6.0), control: CGPoint(x: sx - sway, y: panY + 3.8))
+                ctx.strokePath()
+            }
+
+            let chefX = rect.minX + rect.width * 0.70
+            ctx.setFillColor(sil)
+            ctx.fill(CGRect(x: chefX - 1.8, y: rect.minY, width: 3.6, height: 8.6))
+            ctx.fillEllipse(in: CGRect(x: chefX - 1.7, y: rect.minY + 8.8, width: 3.4, height: 3.4))
+            ctx.setStrokeColor(sil)
+            ctx.setLineWidth(1.0)
+            ctx.beginPath()
+            ctx.move(to: CGPoint(x: chefX - 1.2, y: rect.minY + 7.4))
+            ctx.addLine(to: CGPoint(x: stoveX + 2.2, y: panY + 0.6))
+            ctx.strokePath()
+
+        } else if isDinner {
+            let tableY = rect.minY + 4.2
+            let tableW = rect.width * 0.56
+            let tableX = rect.midX - tableW * 0.5
+            ctx.setFillColor(NSColor(calibratedRed: 0.34, green: 0.21, blue: 0.13, alpha: 0.88 * alpha).cgColor)
+            ctx.fill(CGRect(x: tableX, y: tableY - 1.0, width: tableW, height: 1.2))
+            ctx.fill(CGRect(x: tableX + 1.5, y: rect.minY, width: 1.0, height: tableY - 1.0))
+            ctx.fill(CGRect(x: tableX + tableW - 2.5, y: rect.minY, width: 1.0, height: tableY - 1.0))
+
+            ctx.setFillColor(NSColor(calibratedWhite: 0.96, alpha: 0.90 * alpha).cgColor)
+            ctx.fill(CGRect(x: rect.midX - 2.2, y: tableY + 0.2, width: 4.4, height: 1.1))
+            let sSway = sin(phase * 2.5) * 0.7
+            ctx.setStrokeColor(NSColor(calibratedWhite: 1.0, alpha: 0.55 * alpha).cgColor)
+            ctx.setLineWidth(0.6)
+            ctx.beginPath()
+            ctx.move(to: CGPoint(x: rect.midX, y: tableY + 1.5))
+            ctx.addQuadCurve(to: CGPoint(x: rect.midX + sSway, y: tableY + 4.4), control: CGPoint(x: rect.midX - sSway, y: tableY + 3.0))
+            ctx.strokePath()
+
+            let p1X = tableX - 1.6
+            let nod1 = max(0, sin(phase * 3.0)) * 0.55
+            ctx.setFillColor(sil)
+            ctx.fill(CGRect(x: p1X - 1.6, y: rect.minY, width: 3.2, height: 7.4))
+            ctx.fillEllipse(in: CGRect(x: p1X - 1.45 + nod1 * 0.4, y: rect.minY + 7.6 - nod1 * 0.4, width: 2.9, height: 2.9))
+
+            let p2X = tableX + tableW + 1.6
+            let nod2 = max(0, sin(phase * 3.0 + 2.2)) * 0.55
+            ctx.fill(CGRect(x: p2X - 1.6, y: rect.minY, width: 3.2, height: 7.1))
+            ctx.fillEllipse(in: CGRect(x: p2X - 1.45 - nod2 * 0.4, y: rect.minY + 7.3 - nod2 * 0.4, width: 2.9, height: 2.9))
+
+            let kidX = rect.midX
+            let kidBob = abs(sin(phase * 2.2)) * 0.65
+            ctx.fill(CGRect(x: kidX - 1.3, y: tableY + 0.8, width: 2.6, height: 4.0 + kidBob * 0.4))
+            ctx.fillEllipse(in: CGRect(x: kidX - 1.25, y: tableY + 4.9 + kidBob, width: 2.5, height: 2.5))
+
+        } else {
+            let tableY = rect.minY + 4.2
+            ctx.setFillColor(NSColor(calibratedRed: 0.34, green: 0.21, blue: 0.13, alpha: 0.78 * alpha).cgColor)
+            ctx.fill(CGRect(x: rect.midX - 5.0, y: tableY - 1.0, width: 10.0, height: 1.1))
+            let px = rect.midX - 3.6
+            ctx.setFillColor(sil)
+            ctx.fill(CGRect(x: px - 1.5, y: rect.minY, width: 3.0, height: 7.2))
+            ctx.fillEllipse(in: CGRect(x: px - 1.4, y: rect.minY + 7.4, width: 2.8, height: 2.8))
+            ctx.setFillColor(NSColor(calibratedWhite: 0.96, alpha: 0.9 * alpha).cgColor)
+            ctx.fill(CGRect(x: rect.midX + 0.5, y: tableY + 0.2, width: 1.8, height: 1.6))
+        }
+
+        ctx.restoreGState()
+        drawHouseWindowFrame(rect, isLit: true, in: ctx, alpha: alpha)
+    }
+
+    /// 1階 右：リビング（夕方〜夜は青白いテレビ画面のちらつき＋ソファで並ぶ家族）
+    private func drawLivingTVRoom(
+        rect: CGRect,
+        hour: CGFloat,
+        phase: CGFloat,
+        in ctx: CGContext,
+        alpha: CGFloat,
+        lighting: TownLighting
+    ) {
+        let isFamilyTV = (hour >= 17.2 && hour < 23.2)
+        let isLateTV   = (hour >= 23.2 || hour < 0.8)
+        let isDayIdle  = (hour >= 8.0 && hour < 17.2)
+        let isLit = isFamilyTV || isLateTV || isDayIdle
+
+        if isFamilyTV || isLateTV {
+            let tvFlicker = 0.72 + 0.28 * sin(phase * 7.3) * cos(phase * 3.1)
+            let baseR: CGFloat = isLateTV ? 0.34 : 0.78
+            let baseG: CGFloat = isLateTV ? 0.52 : 0.82
+            let baseB: CGFloat = isLateTV ? 0.82 : 0.86
+            ctx.setFillColor(NSColor(
+                calibratedRed: baseR + 0.08 * tvFlicker,
+                green: baseG + 0.08 * tvFlicker,
+                blue: min(1.0, baseB + 0.14 * tvFlicker),
+                alpha: (isLateTV ? 0.72 : 0.86) * alpha
+            ).cgColor)
+            ctx.fill(rect)
+        } else if isDayIdle {
+            ctx.setFillColor(NSColor(calibratedRed: 0.92, green: 0.88, blue: 0.76, alpha: 0.45 * alpha).cgColor)
+            ctx.fill(rect)
+        } else {
+            ctx.setFillColor(NSColor(calibratedRed: 0.11, green: 0.13, blue: 0.18, alpha: alpha * 0.88).cgColor)
+            ctx.fill(rect)
+            drawHouseWindowFrame(rect, isLit: false, in: ctx, alpha: alpha)
+            return
+        }
+
+        ctx.saveGState()
+        ctx.clip(to: rect)
+        let sil = NSColor(calibratedRed: 0.18, green: 0.16, blue: 0.24, alpha: 0.84 * alpha).cgColor
+
+        let tvX = rect.minX + 1.5
+        let tvY = rect.minY + 3.2
+        ctx.setFillColor(NSColor(calibratedWhite: 0.14, alpha: 0.9 * alpha).cgColor)
+        ctx.fill(CGRect(x: tvX, y: rect.minY, width: 4.5, height: 3.2))
+        ctx.fill(CGRect(x: tvX + 0.6, y: tvY, width: 1.5, height: 4.6))
+
+        if isFamilyTV || isLateTV {
+            let flicker = 0.75 + 0.25 * sin(phase * 9.0)
+            let tvGlow = CGPoint(x: tvX + 2.4, y: tvY + 2.3)
+            if let grad = CGGradient(
+                colorsSpace: CGColorSpaceCreateDeviceRGB(),
+                colors: [
+                    NSColor(calibratedRed: 0.72, green: 0.90, blue: 1.0, alpha: 0.52 * flicker * alpha).cgColor,
+                    NSColor(calibratedRed: 0.62, green: 0.84, blue: 1.0, alpha: 0).cgColor
+                ] as CFArray,
+                locations: [0, 1]
+            ) {
+                ctx.drawRadialGradient(grad, startCenter: tvGlow, startRadius: 0.5, endCenter: tvGlow, endRadius: rect.width * 0.72, options: [])
+            }
+            ctx.setFillColor(NSColor(calibratedRed: 0.86, green: 0.96, blue: 1.0, alpha: 0.95 * flicker * alpha).cgColor)
+            ctx.fill(CGRect(x: tvX + 1.8, y: tvY + 0.5, width: 0.9, height: 3.6))
+        }
+
+        let sofaX = rect.minX + rect.width * 0.44
+        let sofaW = rect.width * 0.50
+        ctx.setFillColor(NSColor(calibratedRed: 0.30, green: 0.22, blue: 0.24, alpha: 0.85 * alpha).cgColor)
+        ctx.fill(CGRect(x: sofaX, y: rect.minY, width: sofaW, height: 4.8))
+        ctx.fill(CGRect(x: sofaX + sofaW - 2.0, y: rect.minY, width: 2.0, height: 7.4))
+
+        ctx.setFillColor(sil)
+        if isFamilyTV {
+            let p1X = sofaX + sofaW * 0.30
+            let p2X = sofaX + sofaW * 0.68
+            let laugh = sin(phase * 2.4) * 0.4
+            ctx.fill(CGRect(x: p1X - 1.5, y: rect.minY + 3.0, width: 3.0, height: 4.8))
+            ctx.fillEllipse(in: CGRect(x: p1X - 1.4, y: rect.minY + 7.9 + laugh * 0.5, width: 2.8, height: 2.8))
+            ctx.fill(CGRect(x: p2X - 1.4, y: rect.minY + 3.0, width: 2.8, height: 4.4))
+            ctx.fillEllipse(in: CGRect(x: p2X - 1.3, y: rect.minY + 7.5 - laugh * 0.5, width: 2.6, height: 2.6))
+        } else if isLateTV {
+            let p1X = sofaX + sofaW * 0.48
+            ctx.fill(CGRect(x: p1X - 1.5, y: rect.minY + 3.0, width: 3.0, height: 4.8))
+            ctx.fillEllipse(in: CGRect(x: p1X - 1.4, y: rect.minY + 7.9, width: 2.8, height: 2.8))
+        }
+
+        ctx.restoreGState()
+        drawHouseWindowFrame(rect, isLit: isLit, in: ctx, alpha: alpha)
+    }
+
+    /// 2階 左：バスルーム（朝・夜にすりガラス越しでシャワーの水線＋湯気＋頭を洗うシルエット）
+    private func drawBathroomShowerRoom(
+        rect: CGRect,
+        hour: CGFloat,
+        phase: CGFloat,
+        in ctx: CGContext,
+        alpha: CGFloat,
+        lighting: TownLighting
+    ) {
+        let isShowerTime = (hour >= 6.4 && hour < 8.4) || (hour >= 20.0 && hour < 23.0)
+        if !isShowerTime {
+            ctx.setFillColor(NSColor(calibratedRed: 0.13, green: 0.16, blue: 0.22, alpha: alpha * 0.86).cgColor)
+            ctx.fill(rect)
+            drawHouseWindowFrame(rect, isLit: false, in: ctx, alpha: alpha)
+            return
+        }
+
+        ctx.setFillColor(NSColor(calibratedRed: 0.90, green: 0.95, blue: 1.0, alpha: 0.86 * alpha).cgColor)
+        ctx.fill(rect)
+
+        ctx.saveGState()
+        ctx.clip(to: rect)
+
+        let headPt = CGPoint(x: rect.maxX - 2.6, y: rect.maxY - 2.0)
+        ctx.setStrokeColor(NSColor(calibratedRed: 0.48, green: 0.72, blue: 0.92, alpha: 0.55 * alpha).cgColor)
+        ctx.setLineWidth(0.65)
+        for k in 0..<4 {
+            let spread = CGFloat(k) * 1.45
+            let dashShift = (phase * 14.0 + CGFloat(k) * 1.7).truncatingRemainder(dividingBy: 3.0)
+            ctx.beginPath()
+            ctx.move(to: CGPoint(x: headPt.x - 1.2 - spread * 0.25, y: headPt.y - 0.6 - dashShift * 0.5))
+            ctx.addLine(to: CGPoint(x: headPt.x - 5.5 - spread, y: rect.minY + 1.5))
+            ctx.strokePath()
+        }
+
+        let px = rect.midX - 1.2
+        let wash = sin(phase * 6.5) * 0.7
+        let sil = NSColor(calibratedRed: 0.34, green: 0.42, blue: 0.54, alpha: 0.52 * alpha).cgColor
+        ctx.setFillColor(sil)
+        ctx.fill(CGRect(x: px - 1.8, y: rect.minY, width: 3.6, height: 7.4))
+        ctx.fillEllipse(in: CGRect(x: px - 1.55, y: rect.minY + 7.6, width: 3.1, height: 3.1))
+
+        ctx.setStrokeColor(sil)
+        ctx.setLineWidth(1.0)
+        ctx.beginPath()
+        ctx.move(to: CGPoint(x: px - 1.4, y: rect.minY + 6.8))
+        ctx.addLine(to: CGPoint(x: px - 2.5, y: rect.minY + 9.2 + wash * 0.5))
+        ctx.addLine(to: CGPoint(x: px - 0.8, y: rect.minY + 10.2 + wash * 0.4))
+        ctx.move(to: CGPoint(x: px + 1.4, y: rect.minY + 6.8))
+        ctx.addLine(to: CGPoint(x: px + 2.5, y: rect.minY + 9.2 - wash * 0.5))
+        ctx.addLine(to: CGPoint(x: px + 0.8, y: rect.minY + 10.2 - wash * 0.4))
+        ctx.strokePath()
+
+        let steamShift = sin(phase * 1.4) * 1.2
+        ctx.setFillColor(NSColor(calibratedWhite: 1.0, alpha: 0.32 * alpha).cgColor)
+        ctx.fillEllipse(in: CGRect(x: rect.minX + 1.0 + steamShift, y: rect.minY + 1.0, width: rect.width * 0.65, height: 6.0))
+        ctx.fillEllipse(in: CGRect(x: rect.midX - 2.0 - steamShift, y: rect.midY, width: rect.width * 0.55, height: 5.5))
+
+        ctx.restoreGState()
+        drawHouseWindowFrame(rect, isLit: true, in: ctx, alpha: alpha)
+    }
+
+    /// 2階 右：勉強部屋／書斎（夕方〜深夜に温かいデスクライトの下で勉強、ときどき大きく伸びをする！）
+    private func drawStudyDeskRoom(
+        rect: CGRect,
+        hour: CGFloat,
+        phase: CGFloat,
+        in ctx: CGContext,
+        alpha: CGFloat,
+        lighting: TownLighting
+    ) {
+        let isStudying = (hour >= 17.0 || hour < 1.5)
+        if !isStudying {
+            ctx.setFillColor(NSColor(calibratedRed: 0.12, green: 0.14, blue: 0.20, alpha: alpha * 0.86).cgColor)
+            ctx.fill(rect)
+            drawHouseWindowFrame(rect, isLit: false, in: ctx, alpha: alpha)
+            return
+        }
+
+        ctx.setFillColor(NSColor(calibratedRed: 0.26, green: 0.22, blue: 0.24, alpha: 0.90 * alpha).cgColor)
+        ctx.fill(rect)
+
+        ctx.saveGState()
+        ctx.clip(to: rect)
+
+        let lampPos = CGPoint(x: rect.maxX - 3.2, y: rect.minY + 7.2)
+        if let deskGrad = CGGradient(
+            colorsSpace: CGColorSpaceCreateDeviceRGB(),
+            colors: [
+                NSColor(calibratedRed: 1.0, green: 0.88, blue: 0.54, alpha: 0.92 * alpha).cgColor,
+                NSColor(calibratedRed: 1.0, green: 0.80, blue: 0.44, alpha: 0.45 * alpha).cgColor,
+                NSColor(calibratedRed: 1.0, green: 0.76, blue: 0.38, alpha: 0.0).cgColor
+            ] as CFArray,
+            locations: [0.0, 0.55, 1.0]
+        ) {
+            ctx.drawRadialGradient(deskGrad, startCenter: lampPos, startRadius: 0.8, endCenter: CGPoint(x: rect.midX + 1.0, y: rect.minY + 4.0), endRadius: rect.width * 0.85, options: [])
+        }
+
+        let deskY = rect.minY + 4.0
+        ctx.setFillColor(NSColor(calibratedRed: 0.28, green: 0.18, blue: 0.12, alpha: 0.92 * alpha).cgColor)
+        ctx.fill(CGRect(x: rect.midX - 1.0, y: deskY - 1.0, width: rect.width * 0.55, height: 1.2))
+        ctx.setFillColor(NSColor(calibratedWhite: 0.98, alpha: 0.92 * alpha).cgColor)
+        ctx.fill(CGRect(x: rect.midX + 1.0, y: deskY + 0.2, width: 3.4, height: 0.9))
+
+        ctx.setStrokeColor(NSColor(calibratedWhite: 0.22, alpha: 0.9 * alpha).cgColor)
+        ctx.setLineWidth(0.75)
+        ctx.beginPath()
+        ctx.move(to: CGPoint(x: rect.maxX - 1.8, y: deskY + 0.2))
+        ctx.addLine(to: CGPoint(x: rect.maxX - 1.8, y: lampPos.y + 0.6))
+        ctx.addLine(to: lampPos)
+        ctx.strokePath()
+
+        let cycle = phase.truncatingRemainder(dividingBy: 9.0)
+        let stretch = (cycle > 7.2 && cycle < 8.6) ? sin(.pi * (cycle - 7.2) / 1.4) : 0
+        let px = rect.minX + rect.width * 0.36
+        let sil = NSColor(calibratedRed: 0.16, green: 0.13, blue: 0.16, alpha: 0.90 * alpha).cgColor
+        ctx.setFillColor(sil)
+
+        let lean: CGFloat = 1.1 * (1.0 - stretch) - 0.6 * stretch
+        ctx.fill(CGRect(x: px - 1.6, y: rect.minY, width: 3.2, height: 7.0))
+        ctx.fillEllipse(in: CGRect(x: px - 1.45 + lean, y: rect.minY + 7.2 + stretch * 0.6, width: 2.9, height: 2.9))
+
+        ctx.setStrokeColor(sil)
+        ctx.setLineWidth(1.0)
+        ctx.beginPath()
+        if stretch > 0.15 {
+            ctx.move(to: CGPoint(x: px, y: rect.minY + 6.4))
+            ctx.addLine(to: CGPoint(x: px - 1.8, y: rect.minY + 9.8 + stretch * 1.8))
+            ctx.move(to: CGPoint(x: px + 0.6, y: rect.minY + 6.4))
+            ctx.addLine(to: CGPoint(x: px + 2.4, y: rect.minY + 9.8 + stretch * 1.8))
+        } else {
+            let writeX = sin(phase * 7.5) * 0.7
+            ctx.move(to: CGPoint(x: px + 1.0, y: rect.minY + 6.0))
+            ctx.addLine(to: CGPoint(x: rect.midX + 2.4 + writeX, y: deskY + 0.8))
+        }
+        ctx.strokePath()
+
+        ctx.restoreGState()
+        drawHouseWindowFrame(rect, isLit: true, in: ctx, alpha: alpha)
     }
 
     /// ネオン街の看板（文字なし・縦型ネオン看板 & ハート型ネオン、夕方〜深夜に点灯＋かすかな明滅）
