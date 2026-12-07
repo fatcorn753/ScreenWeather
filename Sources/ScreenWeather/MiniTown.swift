@@ -265,6 +265,9 @@ final class MiniTownEngine {
     private var streetClockX: CGFloat = 0
     /// この世界独自の時刻 (0.0 ..< 24.0)。約10分で1日が1周する（初期値 7:15 朝の通勤時間から開始）
     private var worldHour: CGFloat = 7.25
+    private var smoothedLighting: TownLighting?
+    private var smoothedSkyRGBA: (r: CGFloat, g: CGFloat, b: CGFloat, a: CGFloat)?
+    private var smoothedDaylightRim: CGFloat = 1.0
 
     func resize(to newSize: CGSize) {
         guard newSize.width > 100, newSize.height > 100 else { return }
@@ -336,6 +339,36 @@ final class MiniTownEngine {
             worldHour += dt * (24.0 / 600.0)
             if worldHour >= 24.0 { worldHour -= 24.0 }
         }
+        // ライティングと空の色を目標値へ毎フレーム滑らかに補間（手動切替・天気変化もふわっと遷移）
+        let displayH = currentDisplayHour(for: settings.townTimeMode)
+        let targetLight = sampleLighting(hour: displayH, weather: settings.weather)
+        let targetSky = sampleSkyRGBA(hour: displayH, weather: settings.weather)
+        let targetRim = sampleDaylightRim(hour: displayH)
+        let blend = min(1.0, dt * 1.8)
+        if let cur = smoothedLighting {
+            smoothedLighting = TownLighting(
+                buildingTintR: cur.buildingTintR + (targetLight.buildingTintR - cur.buildingTintR) * blend,
+                buildingTintG: cur.buildingTintG + (targetLight.buildingTintG - cur.buildingTintG) * blend,
+                buildingTintB: cur.buildingTintB + (targetLight.buildingTintB - cur.buildingTintB) * blend,
+                windowLightAlpha: cur.windowLightAlpha + (targetLight.windowLightAlpha - cur.windowLightAlpha) * blend,
+                litWindowFraction: cur.litWindowFraction + (targetLight.litWindowFraction - cur.litWindowFraction) * blend,
+                lampGlowAlpha: cur.lampGlowAlpha + (targetLight.lampGlowAlpha - cur.lampGlowAlpha) * blend,
+                headlightAlpha: cur.headlightAlpha + (targetLight.headlightAlpha - cur.headlightAlpha) * blend
+            )
+        } else {
+            smoothedLighting = targetLight
+        }
+        if let curS = smoothedSkyRGBA {
+            smoothedSkyRGBA = (
+                r: curS.r + (targetSky.r - curS.r) * blend,
+                g: curS.g + (targetSky.g - curS.g) * blend,
+                b: curS.b + (targetSky.b - curS.b) * blend,
+                a: curS.a + (targetSky.a - curS.a) * blend
+            )
+        } else {
+            smoothedSkyRGBA = targetSky
+        }
+        smoothedDaylightRim += (targetRim - smoothedDaylightRim) * blend
         windNow = settings.wind
         dogsVisible = settings.dogsEnabled
         let seasonalWeather: WeatherType = settings.seasonalEnabled ? settings.weather : .off
@@ -1588,54 +1621,118 @@ final class MiniTownEngine {
         let headlightAlpha: CGFloat
     }
 
-    private func resolveLighting(mode: TownTimeMode, weather: WeatherType) -> TownLighting {
-        let resolved = resolvedMode(mode)
+    /// 24時間の連続キーフレーム補間で街の明るさ・灯りを滑らかに算出
+    private func sampleLighting(hour rawHour: CGFloat, weather: WeatherType) -> TownLighting {
+        let h = rawHour.truncatingRemainder(dividingBy: 24.0)
+        let hour = h < 0 ? h + 24.0 : h
 
-        // Stormy weather turns on headlights/lamps slightly even in daytime
-        let stormBoost: CGFloat = (weather == .thunderstorm || weather == .blizzard || weather == .fireflies || weather == .meteor) ? 0.35 : 0.0
+        // (hour, r, g, b, windowAlpha, litFraction, lampGlow, headlight)
+        let keys: [(CGFloat, CGFloat, CGFloat, CGFloat, CGFloat, CGFloat, CGFloat, CGFloat)] = [
+            (0.0,  0.06, 0.08, 0.13, 0.78, 0.20, 0.95, 1.00), // 深夜
+            (4.8,  0.08, 0.10, 0.17, 0.65, 0.25, 0.90, 0.95), // 夜明け前
+            (6.5,  0.22, 0.25, 0.35, 0.30, 0.60, 0.28, 0.30), // 朝焼け
+            (8.5,  0.30, 0.35, 0.44, 0.16, 0.85, 0.02, 0.05), // 朝
+            (12.5, 0.33, 0.37, 0.45, 0.12, 1.00, 0.00, 0.00), // 真昼
+            (15.5, 0.30, 0.32, 0.40, 0.22, 0.90, 0.10, 0.12), // 午後
+            (17.4, 0.22, 0.18, 0.27, 0.68, 0.88, 0.72, 0.72), // 夕焼け
+            (19.2, 0.12, 0.14, 0.21, 0.90, 1.00, 0.96, 1.00), // 宵の口
+            (21.5, 0.10, 0.12, 0.18, 0.92, 1.00, 1.00, 1.00), // 夜
+            (23.5, 0.06, 0.08, 0.13, 0.78, 0.20, 0.95, 1.00), // 深夜入り
+            (24.0, 0.06, 0.08, 0.13, 0.78, 0.20, 0.95, 1.00)
+        ]
 
-        switch resolved {
-        case .morning:
-            return TownLighting(
-                buildingTintR: 0.28, buildingTintG: 0.34, buildingTintB: 0.44,
-                windowLightAlpha: 0.22 + stormBoost * 0.5,
-                litWindowFraction: 0.65,
-                lampGlowAlpha: 0.12 + stormBoost * 0.6,
-                headlightAlpha: 0.15 + stormBoost * 0.6
-            )
-        case .day:
-            return TownLighting(
-                buildingTintR: 0.32, buildingTintG: 0.36, buildingTintB: 0.44,
-                windowLightAlpha: 0.14 + stormBoost * 0.6,
-                litWindowFraction: 1.0,
-                lampGlowAlpha: stormBoost * 0.7,
-                headlightAlpha: stormBoost * 0.7
-            )
-        case .evening:
-            return TownLighting(
-                buildingTintR: 0.22, buildingTintG: 0.19, buildingTintB: 0.28,
-                windowLightAlpha: 0.68,
-                litWindowFraction: 0.85,
-                lampGlowAlpha: 0.72,
-                headlightAlpha: 0.72
-            )
-        case .night, .world, .real:
-            return TownLighting(
-                buildingTintR: 0.10, buildingTintG: 0.12, buildingTintB: 0.18,
-                windowLightAlpha: 0.92,
-                litWindowFraction: 1.0,
-                lampGlowAlpha: 1.0,
-                headlightAlpha: 1.0
-            )
-        case .lateNight:
-            return TownLighting(
-                buildingTintR: 0.06, buildingTintG: 0.08, buildingTintB: 0.13,
-                windowLightAlpha: 0.78,
-                litWindowFraction: 0.20,
-                lampGlowAlpha: 0.95,
-                headlightAlpha: 1.0
-            )
+        var k0 = keys[0]
+        var k1 = keys[keys.count - 1]
+        for idx in 0..<(keys.count - 1) {
+            if hour >= keys[idx].0 && hour <= keys[idx + 1].0 {
+                k0 = keys[idx]
+                k1 = keys[idx + 1]
+                break
+            }
         }
+        let span = max(0.001, k1.0 - k0.0)
+        let u = max(0, min(1, (hour - k0.0) / span))
+        // Smoothstep で境界の速度変化もなめらかに
+        let t = u * u * (3 - 2 * u)
+        func lerp(_ a: CGFloat, _ b: CGFloat) -> CGFloat { a + (b - a) * t }
+
+        // 雨・雪・嵐の日は昼でも少し暗めにして、街灯とヘッドライトをほんのり点ける
+        let isOvercast = weather.isRainy || weather.isSnowy
+        let stormBoost: CGFloat = (weather == .thunderstorm || weather == .blizzard || weather == .fireflies || weather == .meteor)
+            ? 0.35 : (isOvercast ? 0.16 : 0.0)
+        let overcastDim: CGFloat = isOvercast ? 0.84 : 1.0
+
+        return TownLighting(
+            buildingTintR: lerp(k0.1, k1.1) * overcastDim,
+            buildingTintG: lerp(k0.2, k1.2) * overcastDim,
+            buildingTintB: lerp(k0.3, k1.3) * (isOvercast ? 0.90 : 1.0),
+            windowLightAlpha: min(1.0, lerp(k0.4, k1.4) + stormBoost * 0.45),
+            litWindowFraction: lerp(k0.5, k1.5),
+            lampGlowAlpha: min(1.0, lerp(k0.6, k1.6) + stormBoost * 0.6),
+            headlightAlpha: min(1.0, lerp(k0.7, k1.7) + stormBoost * 0.65)
+        )
+    }
+
+    private func sampleDaylightRim(hour rawHour: CGFloat) -> CGFloat {
+        let h = rawHour.truncatingRemainder(dividingBy: 24.0)
+        let hour = h < 0 ? h + 24.0 : h
+        if hour < 5.5 || hour > 19.2 { return 0.0 }
+        if hour < 7.5 { return (hour - 5.5) / 2.0 }
+        if hour <= 16.0 { return 1.0 }
+        return max(0.0, 1.0 - (hour - 16.0) / 3.2)
+    }
+
+    private func sampleSkyRGBA(hour rawHour: CGFloat, weather: WeatherType) -> (r: CGFloat, g: CGFloat, b: CGFloat, a: CGFloat) {
+        let h = rawHour.truncatingRemainder(dividingBy: 24.0)
+        let hour = h < 0 ? h + 24.0 : h
+        let isOvercast = weather.isRainy || weather.isSnowy
+
+        let keys: [(CGFloat, CGFloat, CGFloat, CGFloat, CGFloat)]
+        if isOvercast {
+            let d: CGFloat = (weather == .thunderstorm || weather == .blizzard) ? 0.72 : 1.0
+            keys = [
+                (0.0,  0.06,     0.09,     0.18,     0.17),
+                (5.2,  0.14 * d, 0.17 * d, 0.26 * d, 0.15),
+                (7.0,  0.42 * d, 0.46 * d, 0.54 * d, 0.14),
+                (12.5, 0.46 * d, 0.52 * d, 0.62 * d, 0.15),
+                (16.0, 0.36 * d, 0.38 * d, 0.48 * d, 0.15),
+                (17.8, 0.28 * d, 0.28 * d, 0.38 * d, 0.16),
+                (19.5, 0.08,     0.11,     0.20,     0.17),
+                (24.0, 0.06,     0.09,     0.18,     0.17)
+            ]
+        } else {
+            keys = [
+                (0.0,  0.06, 0.10, 0.22, 0.15), // 深夜
+                (5.0,  0.14, 0.18, 0.34, 0.14), // 夜明け前
+                (6.6,  1.00, 0.68, 0.44, 0.21), // 朝焼け
+                (8.6,  0.60, 0.82, 1.00, 0.12), // 朝
+                (12.5, 0.54, 0.78, 1.00, 0.11), // 昼
+                (15.5, 0.74, 0.72, 0.80, 0.12), // 午後
+                (17.4, 1.00, 0.46, 0.30, 0.24), // 夕焼け
+                (19.2, 0.14, 0.16, 0.34, 0.16), // 宵の口
+                (21.5, 0.08, 0.13, 0.28, 0.15), // 夜
+                (24.0, 0.06, 0.10, 0.22, 0.15)
+            ]
+        }
+
+        var k0 = keys[0]
+        var k1 = keys[keys.count - 1]
+        for idx in 0..<(keys.count - 1) {
+            if hour >= keys[idx].0 && hour <= keys[idx + 1].0 {
+                k0 = keys[idx]
+                k1 = keys[idx + 1]
+                break
+            }
+        }
+        let span = max(0.001, k1.0 - k0.0)
+        let u = max(0, min(1, (hour - k0.0) / span))
+        let t = u * u * (3 - 2 * u)
+        return (
+            r: k0.1 + (k1.1 - k0.1) * t,
+            g: k0.2 + (k1.2 - k0.2) * t,
+            b: k0.3 + (k1.3 - k0.3) * t,
+            a: k0.4 + (k1.4 - k0.4) * t
+        )
     }
 
     func draw(
@@ -1648,13 +1745,13 @@ final class MiniTownEngine {
         let alpha = min(1.0, globalOpacity)
         guard alpha > 0.01 else { return }
 
-        let lighting = resolveLighting(mode: timeMode, weather: weather)
+        let displayHour = currentDisplayHour(for: timeMode)
+        let lighting = smoothedLighting ?? sampleLighting(hour: displayHour, weather: weather)
         let profile = dayCycleProfile(for: timeMode)
 
         ctx.saveGState()
 
         // 0. 時間連動の地平線グロー・太陽・月（画面下部に控えめに溶ける空）
-        let displayHour = currentDisplayHour(for: timeMode)
         drawSkyAndCelestial(hour: displayHour, weather: weather, in: ctx, alpha: alpha)
 
         // 1〜4. 建物・煙突・木・街灯(静的レイヤー。変化があったときだけ再生成)
@@ -1664,7 +1761,7 @@ final class MiniTownEngine {
         hasher.combine(Int(size.width))
         for v in [lighting.buildingTintR, lighting.buildingTintG, lighting.buildingTintB,
                   lighting.windowLightAlpha, lighting.litWindowFraction, lighting.lampGlowAlpha] {
-            hasher.combine(Int(v * 100))
+            hasher.combine(Int(v * 40))
         }
         for b in buildings { hasher.combine(Int(b.snowDepth * 4)) }
         for t in trees { hasher.combine(Int(t.snowDepth * 4)) }
@@ -1770,8 +1867,7 @@ final class MiniTownEngine {
         }
 
         // 7. Walking people (bright-time subtle rim + rainy couple sharing an umbrella)
-        let resolvedTime = resolvedMode(timeMode)
-        let daylightRim: CGFloat = (resolvedTime == .morning || resolvedTime == .day) ? 1.0 : (resolvedTime == .evening ? 0.5 : 0.0)
+        let daylightRim = smoothedDaylightRim
         for person in people where !person.isOffDuty && !person.isRiding && !person.isInShop && person.fade > 0.01 {
             let groundY = min(14, groundSnowHeight(person.x) * 0.65)
             let personAlpha = alpha * person.fade
@@ -3558,35 +3654,9 @@ final class MiniTownEngine {
         let cs = CGColorSpaceCreateDeviceRGB()
         let isOvercast = weather.isRainy || weather.isSnowy
 
-        // 1. 地平線の淡い空グラデーション（下端 0pt → 高さ 165pt で完全に透明へ溶ける）
-        let skyColor: NSColor
-        if isOvercast {
-            // 雨・雪の日は太陽・月を隠し、時間帯に応じたしっとりした曇天トーンにする
-            let stormDark: CGFloat = (weather == .thunderstorm || weather == .blizzard) ? 0.72 : 1.0
-            if hour >= 5.5 && hour < 8.5 {
-                skyColor = NSColor(calibratedRed: 0.42 * stormDark, green: 0.46 * stormDark, blue: 0.54 * stormDark, alpha: 0.14 * alpha)
-            } else if hour >= 8.5 && hour < 15.5 {
-                skyColor = NSColor(calibratedRed: 0.46 * stormDark, green: 0.52 * stormDark, blue: 0.62 * stormDark, alpha: 0.15 * alpha)
-            } else if hour >= 15.5 && hour < 19.2 {
-                skyColor = NSColor(calibratedRed: 0.30 * stormDark, green: 0.30 * stormDark, blue: 0.40 * stormDark, alpha: 0.16 * alpha)
-            } else {
-                skyColor = NSColor(calibratedRed: 0.06, green: 0.09, blue: 0.18, alpha: 0.17 * alpha)
-            }
-        } else if hour >= 5.5 && hour < 8.5 {
-            // 朝焼け（ピーチ〜温かなゴールド）
-            let t = sin(((hour - 5.5) / 3.0) * .pi)
-            skyColor = NSColor(calibratedRed: 1.0, green: 0.72 + 0.14 * (1 - t), blue: 0.48 + 0.25 * (1 - t), alpha: (0.12 + 0.10 * t) * alpha)
-        } else if hour >= 8.5 && hour < 15.5 {
-            // 昼（爽やかな淡いスカイブルー）
-            skyColor = NSColor(calibratedRed: 0.56, green: 0.80, blue: 1.0, alpha: 0.11 * alpha)
-        } else if hour >= 15.5 && hour < 19.2 {
-            // 夕焼け（オレンジ〜ローズピンク）
-            let t = sin(((hour - 15.5) / 3.7) * .pi)
-            skyColor = NSColor(calibratedRed: 1.0, green: 0.48 + 0.14 * (1 - t), blue: 0.32 + 0.18 * t, alpha: (0.13 + 0.13 * t) * alpha)
-        } else {
-            // 夜・深夜（深い藍色）
-            skyColor = NSColor(calibratedRed: 0.08, green: 0.14, blue: 0.30, alpha: 0.15 * alpha)
-        }
+        // 1. 地平線の淡い空グラデーション（滑らかに補間された RGBA を使用）
+        let s = smoothedSkyRGBA ?? sampleSkyRGBA(hour: hour, weather: weather)
+        let skyColor = NSColor(calibratedRed: s.r, green: s.g, blue: s.b, alpha: s.a * alpha)
 
         let horizonH: CGFloat = 165
         let skyColors = [
