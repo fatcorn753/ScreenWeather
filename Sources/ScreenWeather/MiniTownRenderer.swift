@@ -2286,42 +2286,236 @@ extension MiniTownEngine {
         )
         ctx.fillEllipse(in: CGRect(x: freeCenter.x - 0.95, y: freeCenter.y - 0.95, width: 1.9, height: 1.9))
 
-        // カップル入店中：上の階の窓が温かなピンク色に灯り、カーテン越しに2人が寄り添うシルエット
+        // カップル入店中：上の階の窓で時間経過とともにミニストーリーが展開（乾杯・カーテン閉め・寄り添い＆ハート・消灯・夜景見物）
         if isOccupied && b.height >= 38 {
-            let winW = min(13.5, max(10.0, b.width * 0.26))
-            let winH: CGFloat = 10.5
-            let winX = b.x + b.width * 0.5 - winW * 0.5
-            let winY = max(23.0, min(b.height - 23.0, b.height * 0.48))
-            let winRect = CGRect(x: winX, y: winY, width: winW, height: winH)
+            drawHotelWindowStory(b, neonStrength: neonStrength, in: ctx, alpha: alpha)
+        }
 
-            // 窓からの淡いピンクの光暈
-            if let winGrad = CGGradient(
-                colorsSpace: CGColorSpaceCreateDeviceRGB(),
-                colors: [
-                    NSColor(calibratedRed: 1.0, green: 0.48, blue: 0.72, alpha: 0.34 * (0.45 + 0.55 * neonStrength) * alpha).cgColor,
-                    NSColor(calibratedRed: 1.0, green: 0.42, blue: 0.68, alpha: 0).cgColor
-                ] as CFArray,
-                locations: [0.0, 1.0]
-            ) {
-                let wc = CGPoint(x: winRect.midX, y: winRect.midY)
-                ctx.drawRadialGradient(winGrad, startCenter: wc, startRadius: 1.5, endCenter: wc, endRadius: 14.0, options: [])
+        ctx.restoreGState()
+    }
+
+    /// ホテル上階の窓ミニストーリー（入店からの経過時間 b.shopCafePhase と hotelSceneVariant で演出変化）
+    private func drawHotelWindowStory(
+        _ b: TownBuilding,
+        neonStrength: CGFloat,
+        in ctx: CGContext,
+        alpha: CGFloat
+    ) {
+        let winW = min(14.5, max(11.0, b.width * 0.28))
+        let winH: CGFloat = 11.0
+        let winX = b.x + b.width * 0.5 - winW * 0.5
+        let winY = max(23.0, min(b.height - 23.0, b.height * 0.48))
+        let winRect = CGRect(x: winX, y: winY, width: winW, height: winH)
+
+        let t = b.shopCafePhase
+        let variant = b.hotelSceneVariant % 3
+
+        enum HotelStage {
+            case toast          // 乾杯
+            case windowView     // 窓辺で夜景見物
+            case closingCurtain // カーテンをすっと閉める
+            case cuddle         // 寄り添い＆ハート
+            case lightsOut      // パッと消灯（ベッドサイドランプのみ）
+        }
+
+        let stage: HotelStage
+        let curtainProgress: CGFloat // 0 = 開, 1 = ほぼ閉
+        let moodPink: CGFloat        // 0 = 温かなアンバー, 1 = ローズピンク
+        let isDark: Bool
+        let showHeart: Bool
+        let heartAge: CGFloat
+
+        switch variant {
+        case 0:
+            // パターン0: 乾杯 → カーテン＆寄り添い＋ハート → パッと消灯 → 退室前に点灯
+            if t < 4.0 {
+                stage = .toast
+                curtainProgress = 0.15
+                moodPink = 0.15
+                isDark = false
+                showHeart = false
+                heartAge = 0
+            } else if t < 8.5 {
+                stage = .cuddle
+                curtainProgress = min(0.82, 0.15 + (t - 4.0) * 0.45)
+                moodPink = min(1.0, 0.15 + (t - 4.0) * 0.6)
+                isDark = false
+                showHeart = t > 5.0 && t < 8.2
+                heartAge = max(0, t - 5.0)
+            } else if t < 12.2 {
+                stage = .lightsOut
+                curtainProgress = 0.85
+                moodPink = 1.0
+                isDark = true
+                showHeart = false
+                heartAge = 0
+            } else {
+                stage = .cuddle
+                curtainProgress = 0.35
+                moodPink = 0.3
+                isDark = false
+                showHeart = false
+                heartAge = 0
+            }
+        case 1:
+            // パターン1: カーテンをすっと閉める → 寄り添い＋ハート → 消灯
+            if t < 3.2 {
+                stage = .closingCurtain
+                curtainProgress = min(0.88, max(0.05, (t - 0.8) / 2.2))
+                moodPink = min(1.0, t / 3.0)
+                isDark = false
+                showHeart = false
+                heartAge = 0
+            } else if t < 8.5 {
+                stage = .cuddle
+                curtainProgress = 0.88
+                moodPink = 1.0
+                isDark = false
+                showHeart = t > 3.8 && t < 8.0
+                heartAge = max(0, t - 3.8)
+            } else {
+                stage = .lightsOut
+                curtainProgress = 0.90
+                moodPink = 1.0
+                isDark = true
+                showHeart = false
+                heartAge = 0
+            }
+        default:
+            // パターン2: 窓辺で夜景を眺める → 乾杯 → 寄り添い＋ハート
+            if t < 4.2 {
+                stage = .windowView
+                curtainProgress = 0.08
+                moodPink = 0.25
+                isDark = false
+                showHeart = false
+                heartAge = 0
+            } else if t < 8.2 {
+                stage = .toast
+                curtainProgress = 0.20
+                moodPink = 0.55
+                isDark = false
+                showHeart = false
+                heartAge = 0
+            } else {
+                stage = .cuddle
+                curtainProgress = min(0.75, 0.20 + (t - 8.2) * 0.35)
+                moodPink = 1.0
+                isDark = false
+                showHeart = t > 9.0
+                heartAge = max(0, t - 9.0)
+            }
+        }
+
+        // 1. 窓の外への光暈（消灯中はぐっと控えめ）
+        let glowR: CGFloat = 1.0
+        let glowG: CGFloat = 0.82 - 0.34 * moodPink
+        let glowB: CGFloat = 0.54 + 0.20 * moodPink
+        if !isDark, let winGrad = CGGradient(
+            colorsSpace: CGColorSpaceCreateDeviceRGB(),
+            colors: [
+                NSColor(calibratedRed: glowR, green: glowG, blue: glowB, alpha: 0.34 * (0.45 + 0.55 * neonStrength) * alpha).cgColor,
+                NSColor(calibratedRed: glowR, green: glowG, blue: glowB, alpha: 0).cgColor
+            ] as CFArray,
+            locations: [0.0, 1.0]
+        ) {
+            let wc = CGPoint(x: winRect.midX, y: winRect.midY)
+            ctx.drawRadialGradient(winGrad, startCenter: wc, startRadius: 1.5, endCenter: wc, endRadius: 14.5, options: [])
+        }
+
+        // 2. 室内背景（アンバー ⇔ ローズピンク ⇔ 消灯時のダークバイオレット）
+        if isDark {
+            ctx.setFillColor(NSColor(calibratedRed: 0.14, green: 0.10, blue: 0.20, alpha: 0.92 * alpha).cgColor)
+            ctx.fill(winRect)
+        } else {
+            let bgR: CGFloat = 1.0
+            let bgG: CGFloat = 0.84 - 0.22 * moodPink
+            let bgB: CGFloat = 0.56 + 0.24 * moodPink
+            ctx.setFillColor(NSColor(calibratedRed: bgR, green: bgG, blue: bgB, alpha: (0.66 + 0.30 * neonStrength) * alpha).cgColor)
+            ctx.fill(winRect)
+        }
+
+        // 3. 窓の中をクリップしてアクションシルエット＋カーテンを描画
+        ctx.saveGState()
+        ctx.clip(to: winRect)
+
+        let silColor = NSColor(calibratedRed: 0.22, green: 0.12, blue: 0.20, alpha: 0.78 * alpha).cgColor
+
+        switch stage {
+        case .toast:
+            // 向かい合って小さなグラスを掲げて乾杯！
+            let clinkCycle = sin(t * 2.4)
+            let lift = max(0, clinkCycle) // 0...1 グラスを持ち上げる
+            let p1X = winRect.midX - 3.0
+            let p2X = winRect.midX + 3.0
+
+            ctx.setFillColor(silColor)
+            // 左の人
+            ctx.fill(CGRect(x: p1X - 1.6, y: winY, width: 3.2, height: 5.5))
+            ctx.fillEllipse(in: CGRect(x: p1X - 1.4, y: winY + 5.7, width: 2.8, height: 2.8))
+            // 右の人
+            ctx.fill(CGRect(x: p2X - 1.6, y: winY, width: 3.2, height: 5.1))
+            ctx.fillEllipse(in: CGRect(x: p2X - 1.35, y: winY + 5.3, width: 2.7, height: 2.7))
+
+            // 乾杯する腕
+            let glassY = winY + 4.8 + lift * 1.4
+            let g1X = p1X + 1.8 + lift * 0.7
+            let g2X = p2X - 1.8 - lift * 0.7
+            ctx.setStrokeColor(silColor)
+            ctx.setLineWidth(0.95)
+            ctx.beginPath()
+            ctx.move(to: CGPoint(x: p1X + 0.8, y: winY + 4.4))
+            ctx.addLine(to: CGPoint(x: g1X, y: glassY))
+            ctx.move(to: CGPoint(x: p2X - 0.8, y: winY + 4.1))
+            ctx.addLine(to: CGPoint(x: g2X, y: glassY))
+            ctx.strokePath()
+
+            // 小さなグラス＋乾杯の瞬間のキラッとした光
+            ctx.setFillColor(NSColor(calibratedRed: 1.0, green: 0.96, blue: 0.80, alpha: 0.92 * alpha).cgColor)
+            ctx.fill(CGRect(x: g1X - 0.5, y: glassY, width: 1.0, height: 1.5))
+            ctx.fill(CGRect(x: g2X - 0.5, y: glassY, width: 1.0, height: 1.5))
+            if lift > 0.85 {
+                let midG = CGPoint(x: winRect.midX, y: glassY + 1.5)
+                ctx.setFillColor(NSColor(calibratedWhite: 1.0, alpha: 0.95 * alpha).cgColor)
+                ctx.fillEllipse(in: CGRect(x: midG.x - 1.0, y: midG.y - 1.0, width: 2.0, height: 2.0))
             }
 
-            // 温かなローズピンクの室内背景
-            ctx.setFillColor(NSColor(calibratedRed: 1.0, green: 0.64, blue: 0.80, alpha: (0.65 + 0.30 * neonStrength) * alpha).cgColor)
-            ctx.fill(winRect)
+        case .windowView:
+            // 2人並んで窓の外の夜景を眺める（ときどき顔を見合わせる）
+            let lookTurn = sin(t * 1.5) * 0.35
+            let p1X = winRect.midX - 2.3
+            let p2X = winRect.midX + 2.3
+            ctx.setFillColor(silColor)
+            ctx.fill(CGRect(x: p1X - 1.6, y: winY, width: 3.2, height: 5.7))
+            ctx.fillEllipse(in: CGRect(x: p1X - 1.45 + lookTurn, y: winY + 5.9, width: 2.9, height: 2.9))
+            ctx.fill(CGRect(x: p2X - 1.5, y: winY, width: 3.0, height: 5.2))
+            ctx.fillEllipse(in: CGRect(x: p2X - 1.35 - lookTurn, y: winY + 5.4, width: 2.7, height: 2.7))
 
-            // 窓の中をクリップして寄り添う2人のシルエット＋カーテンを描画
-            ctx.saveGState()
-            ctx.clip(to: winRect)
+        case .closingCurtain:
+            // 1人が窓辺に手を伸ばしてカーテンをすっと閉める
+            let p1X = winRect.midX - 2.2
+            let p2X = winRect.midX + 2.2
+            ctx.setFillColor(silColor)
+            ctx.fill(CGRect(x: p1X - 1.6, y: winY, width: 3.2, height: 5.6))
+            ctx.fillEllipse(in: CGRect(x: p1X - 1.4, y: winY + 5.8, width: 2.8, height: 2.8))
+            // カーテンを引く腕
+            ctx.setStrokeColor(silColor)
+            ctx.setLineWidth(1.0)
+            ctx.beginPath()
+            ctx.move(to: CGPoint(x: p1X + 0.8, y: winY + 4.8))
+            ctx.addLine(to: CGPoint(x: winX + winW * (0.2 + 0.25 * curtainProgress), y: winY + 7.4))
+            ctx.strokePath()
+            // もう1人もそばに立っている
+            ctx.fill(CGRect(x: p2X - 1.5, y: winY, width: 3.0, height: 5.2))
+            ctx.fillEllipse(in: CGRect(x: p2X - 1.35, y: winY + 5.4, width: 2.7, height: 2.7))
 
-            let sway = sin(b.shopCafePhase * 0.9) * 0.45
+        case .cuddle:
+            // 2人がそっと肩を寄せ合うシルエット
+            let sway = sin(t * 0.95) * 0.45
             let cx = winRect.midX + sway
-            let silColor = NSColor(calibratedRed: 0.24, green: 0.12, blue: 0.20, alpha: 0.72 * alpha).cgColor
             ctx.setFillColor(silColor)
 
-            // 左の人物（わずかに背が高く、右へ軽く寄り添う）
-            let p1X = cx - 1.65
+            let p1X = cx - 1.6
             let p1Body = CGMutablePath()
             p1Body.move(to: CGPoint(x: p1X - 1.9, y: winY + 5.6))
             p1Body.addLine(to: CGPoint(x: p1X + 1.8, y: winY + 5.6))
@@ -2330,10 +2524,9 @@ extension MiniTownEngine {
             p1Body.closeSubpath()
             ctx.addPath(p1Body)
             ctx.fillPath()
-            ctx.fillEllipse(in: CGRect(x: p1X - 1.55 + 0.35, y: winY + 5.8, width: 3.1, height: 3.1))
+            ctx.fillEllipse(in: CGRect(x: p1X - 1.5 + 0.35, y: winY + 5.8, width: 3.0, height: 3.0))
 
-            // 右の人物（左の肩にそっと頭を寄せる）
-            let p2X = cx + 1.55
+            let p2X = cx + 1.5
             let p2Body = CGMutablePath()
             p2Body.move(to: CGPoint(x: p2X - 1.7, y: winY + 5.1))
             p2Body.addLine(to: CGPoint(x: p2X + 1.8, y: winY + 5.1))
@@ -2342,24 +2535,55 @@ extension MiniTownEngine {
             p2Body.closeSubpath()
             ctx.addPath(p2Body)
             ctx.fillPath()
-            ctx.fillEllipse(in: CGRect(x: p2X - 1.45 - 0.45, y: winY + 5.3, width: 2.9, height: 2.9))
+            ctx.fillEllipse(in: CGRect(x: p2X - 1.4 - 0.45, y: winY + 5.3, width: 2.8, height: 2.8))
 
-            // 薄手のレースカーテンヴェール＋両端のドレープ
-            ctx.setFillColor(NSColor(calibratedRed: 1.0, green: 0.86, blue: 0.92, alpha: 0.24 * alpha).cgColor)
-            ctx.fill(winRect)
-            ctx.setFillColor(NSColor(calibratedRed: 0.82, green: 0.46, blue: 0.64, alpha: 0.42 * alpha).cgColor)
-            ctx.fill(CGRect(x: winX, y: winY, width: 2.1, height: winH))
-            ctx.fill(CGRect(x: winX + winW - 2.1, y: winY, width: 2.1, height: winH))
-
-            ctx.restoreGState()
-
-            // 窓枠
-            ctx.setStrokeColor(NSColor(calibratedRed: 0.20, green: 0.14, blue: 0.24, alpha: alpha * 0.9).cgColor)
-            ctx.setLineWidth(0.8)
-            ctx.stroke(winRect)
+        case .lightsOut:
+            // 消灯中：部屋の隅に小さなベッドサイドランプの淡い灯りだけ
+            let lampC = CGPoint(x: winX + winW - 2.4, y: winY + 2.2)
+            if let dimGrad = CGGradient(
+                colorsSpace: CGColorSpaceCreateDeviceRGB(),
+                colors: [
+                    NSColor(calibratedRed: 1.0, green: 0.72, blue: 0.50, alpha: 0.36 * alpha).cgColor,
+                    NSColor(calibratedRed: 1.0, green: 0.60, blue: 0.44, alpha: 0).cgColor
+                ] as CFArray,
+                locations: [0.0, 1.0]
+            ) {
+                ctx.drawRadialGradient(dimGrad, startCenter: lampC, startRadius: 0.4, endCenter: lampC, endRadius: 5.5, options: [])
+            }
+            ctx.setFillColor(NSColor(calibratedRed: 1.0, green: 0.82, blue: 0.62, alpha: 0.75 * alpha).cgColor)
+            ctx.fillEllipse(in: CGRect(x: lampC.x - 0.7, y: lampC.y - 0.7, width: 1.4, height: 1.4))
         }
 
+        // 4. 薄手のレースカーテンヴェール＋開閉する両端ドレープ
+        if !isDark {
+            ctx.setFillColor(NSColor(calibratedRed: 1.0, green: 0.88, blue: 0.94, alpha: (0.14 + 0.16 * curtainProgress) * alpha).cgColor)
+            ctx.fill(winRect)
+        }
+        let drapeW = 1.4 + curtainProgress * (winW * 0.34)
+        let drapeColor = isDark
+            ? NSColor(calibratedRed: 0.18, green: 0.12, blue: 0.24, alpha: 0.65 * alpha).cgColor
+            : NSColor(calibratedRed: 0.78, green: 0.44, blue: 0.62, alpha: 0.46 * alpha).cgColor
+        ctx.setFillColor(drapeColor)
+        ctx.fill(CGRect(x: winX, y: winY, width: drapeW, height: winH))
+        ctx.fill(CGRect(x: winX + winW - drapeW, y: winY, width: drapeW, height: winH))
+
         ctx.restoreGState()
+
+        // 5. 窓枠
+        ctx.setStrokeColor(NSColor(calibratedRed: 0.20, green: 0.14, blue: 0.24, alpha: alpha * 0.9).cgColor)
+        ctx.setLineWidth(0.8)
+        ctx.stroke(winRect)
+
+        // 6. 寄り添い中に窓からぽわっと浮かぶ小さなピンクのハート
+        if showHeart {
+            let cycle = heartAge.truncatingRemainder(dividingBy: 2.6) / 2.6 // 0...1
+            let hAlpha = sin(cycle * .pi) * alpha * 0.85
+            if hAlpha > 0.05 {
+                let hx = winRect.midX + sin(cycle * .pi * 2.0) * 1.8
+                let hy = winRect.maxY + 2.0 + cycle * 9.0
+                drawMiniHeart(at: CGPoint(x: hx, y: hy), size: 3.4, in: ctx, alpha: hAlpha)
+            }
+        }
     }
 
     /// ネオン街の看板（文字なし・縦型ネオン看板 & ハート型ネオン、夕方〜深夜に点灯＋かすかな明滅）

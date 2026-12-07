@@ -73,6 +73,7 @@ struct TownBuilding {
     var shopResidentGuests: Int = 1    // 店内でくつろぐ常連客 (0...2)
     var shopCafePhase: CGFloat = 0     // コーヒーを飲む・話すアニメーション位相
     var shopResidentTimer: CGFloat = 20
+    var hotelSceneVariant: Int = 0     // ホテル入店時の窓ミニストーリー種別 (0...2)
 
     var roofTopY: CGFloat {
         height + roofHeight

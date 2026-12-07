@@ -295,7 +295,13 @@ final class MiniTownEngine {
                 if p.fade <= 0 {
                     p.isEnteringShop = false
                     p.isInShop = true
-                    p.shopTimer = CGFloat.random(in: 6.5...14.0)
+                    if let bIdx = p.shopBuildingIndex, buildings.indices.contains(bIdx), buildings[bIdx].shopKind == .hotel {
+                        p.shopTimer = CGFloat.random(in: 12.5...17.5)
+                        buildings[bIdx].shopCafePhase = 0
+                        buildings[bIdx].hotelSceneVariant = Int.random(in: 0...2)
+                    } else {
+                        p.shopTimer = CGFloat.random(in: 6.5...14.0)
+                    }
                 }
             } else if p.isExitingShop {
                 p.standing = true
