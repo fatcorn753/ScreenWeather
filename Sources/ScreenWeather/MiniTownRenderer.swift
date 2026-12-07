@@ -1462,7 +1462,7 @@ extension MiniTownEngine {
             return
         }
         if b.shopKind == .hotel {
-            drawHotelFront(b, shopLeft: shopLeft, shopW: shopW, in: ctx, alpha: alpha, lighting: lighting)
+            drawHotelFront(b, inShopCount: inShopCount, shopLeft: shopLeft, shopW: shopW, in: ctx, alpha: alpha, lighting: lighting)
             return
         }
 
@@ -2145,9 +2145,10 @@ extension MiniTownEngine {
         ctx.restoreGState()
     }
 
-    /// ネオン街のホテル入口（ピンク/パープルのネオンアーチ・小さなハートネオン・出入り時に漏れる光）
+    /// ネオン街のホテル入口（ピンク/パープルのネオンアーチ・空室/満室ランプ・入店時の上階カーテン越しシルエット）
     private func drawHotelFront(
         _ b: TownBuilding,
+        inShopCount: Int,
         shopLeft: CGFloat,
         shopW: CGFloat,
         in ctx: CGContext,
@@ -2159,6 +2160,7 @@ extension MiniTownEngine {
         let doorH: CGFloat = 13.8
         let neonStrength = max(0, min(1, (lighting.lampGlowAlpha - 0.15) / 0.65))
         let neonHue = b.shopAwningHue
+        let isOccupied = inShopCount > 0
 
         ctx.saveGState()
         ctx.setLineCap(.round)
@@ -2226,17 +2228,129 @@ extension MiniTownEngine {
             ctx.strokePath()
         }
 
-        // 両脇の小さなウォールライト
-        for side in [CGFloat(-1), CGFloat(1)] {
-            let sx = doorCenterX + side * (doorW * 0.5 + 4.4)
-            let sy: CGFloat = 9.5
-            ctx.setFillColor(NSColor(
-                calibratedHue: neonHue,
-                saturation: neonStrength > 0.1 ? 0.65 : 0.15,
-                brightness: neonStrength > 0.1 ? 1.0 : 0.45,
-                alpha: (0.45 + 0.50 * neonStrength) * alpha
-            ).cgColor)
-            ctx.fillEllipse(in: CGRect(x: sx - 1.1, y: sy - 1.1, width: 2.2, height: 2.2))
+        // 左脇の小さなウォールライト
+        let leftLightX = doorCenterX - (doorW * 0.5 + 4.4)
+        ctx.setFillColor(NSColor(
+            calibratedHue: neonHue,
+            saturation: neonStrength > 0.1 ? 0.65 : 0.15,
+            brightness: neonStrength > 0.1 ? 1.0 : 0.45,
+            alpha: (0.45 + 0.50 * neonStrength) * alpha
+        ).cgColor)
+        ctx.fillEllipse(in: CGRect(x: leftLightX - 1.1, y: 8.4, width: 2.2, height: 2.2))
+
+        // 右脇の空室／満室カラーランプパネル（文字なし：上＝満室ピンク赤、下＝空室シアン青）
+        let panelX = doorCenterX + (doorW * 0.5 + 3.2)
+        let panelRect = CGRect(x: panelX, y: 5.2, width: 3.2, height: 6.4)
+        ctx.setFillColor(NSColor(calibratedRed: 0.10, green: 0.10, blue: 0.14, alpha: alpha * 0.94).cgColor)
+        ctx.addPath(CGPath(roundedRect: panelRect, cornerWidth: 0.8, cornerHeight: 0.8, transform: nil))
+        ctx.fillPath()
+
+        let busyCenter = CGPoint(x: panelRect.midX, y: panelRect.maxY - 1.7)
+        let freeCenter = CGPoint(x: panelRect.midX, y: panelRect.minY + 1.7)
+        let activeLampC = isOccupied ? busyCenter : freeCenter
+        let activeLampColor = isOccupied
+            ? NSColor(calibratedRed: 1.0, green: 0.26, blue: 0.48, alpha: alpha)
+            : NSColor(calibratedRed: 0.24, green: 0.86, blue: 1.0, alpha: alpha)
+
+        // 点灯側ランプの小さな光暈
+        if let lampGrad = CGGradient(
+            colorsSpace: CGColorSpaceCreateDeviceRGB(),
+            colors: [
+                activeLampColor.withAlphaComponent(0.55 * (0.45 + 0.55 * neonStrength) * alpha).cgColor,
+                activeLampColor.withAlphaComponent(0).cgColor
+            ] as CFArray,
+            locations: [0.0, 1.0]
+        ) {
+            ctx.drawRadialGradient(lampGrad, startCenter: activeLampC, startRadius: 0.4, endCenter: activeLampC, endRadius: 5.2, options: [])
+        }
+
+        // 上ドット（満室：ピンク赤）
+        ctx.setFillColor(
+            isOccupied
+                ? NSColor(calibratedRed: 1.0, green: 0.30, blue: 0.52, alpha: 0.98 * alpha).cgColor
+                : NSColor(calibratedRed: 0.32, green: 0.14, blue: 0.20, alpha: 0.55 * alpha).cgColor
+        )
+        ctx.fillEllipse(in: CGRect(x: busyCenter.x - 0.95, y: busyCenter.y - 0.95, width: 1.9, height: 1.9))
+
+        // 下ドット（空室：シアン青）
+        ctx.setFillColor(
+            !isOccupied
+                ? NSColor(calibratedRed: 0.28, green: 0.90, blue: 1.0, alpha: 0.96 * alpha).cgColor
+                : NSColor(calibratedRed: 0.12, green: 0.24, blue: 0.30, alpha: 0.55 * alpha).cgColor
+        )
+        ctx.fillEllipse(in: CGRect(x: freeCenter.x - 0.95, y: freeCenter.y - 0.95, width: 1.9, height: 1.9))
+
+        // カップル入店中：上の階の窓が温かなピンク色に灯り、カーテン越しに2人が寄り添うシルエット
+        if isOccupied && b.height >= 38 {
+            let winW = min(13.5, max(10.0, b.width * 0.26))
+            let winH: CGFloat = 10.5
+            let winX = b.x + b.width * 0.5 - winW * 0.5
+            let winY = max(23.0, min(b.height - 23.0, b.height * 0.48))
+            let winRect = CGRect(x: winX, y: winY, width: winW, height: winH)
+
+            // 窓からの淡いピンクの光暈
+            if let winGrad = CGGradient(
+                colorsSpace: CGColorSpaceCreateDeviceRGB(),
+                colors: [
+                    NSColor(calibratedRed: 1.0, green: 0.48, blue: 0.72, alpha: 0.34 * (0.45 + 0.55 * neonStrength) * alpha).cgColor,
+                    NSColor(calibratedRed: 1.0, green: 0.42, blue: 0.68, alpha: 0).cgColor
+                ] as CFArray,
+                locations: [0.0, 1.0]
+            ) {
+                let wc = CGPoint(x: winRect.midX, y: winRect.midY)
+                ctx.drawRadialGradient(winGrad, startCenter: wc, startRadius: 1.5, endCenter: wc, endRadius: 14.0, options: [])
+            }
+
+            // 温かなローズピンクの室内背景
+            ctx.setFillColor(NSColor(calibratedRed: 1.0, green: 0.64, blue: 0.80, alpha: (0.65 + 0.30 * neonStrength) * alpha).cgColor)
+            ctx.fill(winRect)
+
+            // 窓の中をクリップして寄り添う2人のシルエット＋カーテンを描画
+            ctx.saveGState()
+            ctx.clip(to: winRect)
+
+            let sway = sin(b.shopCafePhase * 0.9) * 0.45
+            let cx = winRect.midX + sway
+            let silColor = NSColor(calibratedRed: 0.24, green: 0.12, blue: 0.20, alpha: 0.72 * alpha).cgColor
+            ctx.setFillColor(silColor)
+
+            // 左の人物（わずかに背が高く、右へ軽く寄り添う）
+            let p1X = cx - 1.65
+            let p1Body = CGMutablePath()
+            p1Body.move(to: CGPoint(x: p1X - 1.9, y: winY + 5.6))
+            p1Body.addLine(to: CGPoint(x: p1X + 1.8, y: winY + 5.6))
+            p1Body.addLine(to: CGPoint(x: p1X + 2.2, y: winY))
+            p1Body.addLine(to: CGPoint(x: p1X - 2.2, y: winY))
+            p1Body.closeSubpath()
+            ctx.addPath(p1Body)
+            ctx.fillPath()
+            ctx.fillEllipse(in: CGRect(x: p1X - 1.55 + 0.35, y: winY + 5.8, width: 3.1, height: 3.1))
+
+            // 右の人物（左の肩にそっと頭を寄せる）
+            let p2X = cx + 1.55
+            let p2Body = CGMutablePath()
+            p2Body.move(to: CGPoint(x: p2X - 1.7, y: winY + 5.1))
+            p2Body.addLine(to: CGPoint(x: p2X + 1.8, y: winY + 5.1))
+            p2Body.addLine(to: CGPoint(x: p2X + 2.1, y: winY))
+            p2Body.addLine(to: CGPoint(x: p2X - 2.1, y: winY))
+            p2Body.closeSubpath()
+            ctx.addPath(p2Body)
+            ctx.fillPath()
+            ctx.fillEllipse(in: CGRect(x: p2X - 1.45 - 0.45, y: winY + 5.3, width: 2.9, height: 2.9))
+
+            // 薄手のレースカーテンヴェール＋両端のドレープ
+            ctx.setFillColor(NSColor(calibratedRed: 1.0, green: 0.86, blue: 0.92, alpha: 0.24 * alpha).cgColor)
+            ctx.fill(winRect)
+            ctx.setFillColor(NSColor(calibratedRed: 0.82, green: 0.46, blue: 0.64, alpha: 0.42 * alpha).cgColor)
+            ctx.fill(CGRect(x: winX, y: winY, width: 2.1, height: winH))
+            ctx.fill(CGRect(x: winX + winW - 2.1, y: winY, width: 2.1, height: winH))
+
+            ctx.restoreGState()
+
+            // 窓枠
+            ctx.setStrokeColor(NSColor(calibratedRed: 0.20, green: 0.14, blue: 0.24, alpha: alpha * 0.9).cgColor)
+            ctx.setLineWidth(0.8)
+            ctx.stroke(winRect)
         }
 
         ctx.restoreGState()
