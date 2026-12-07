@@ -163,6 +163,14 @@ struct TownPerson {
     // (8) 歩きスマホ（画面の青い光で顔がほんのり照らされる）
     var phoneTimer: CGFloat = 0
     var phoneCooldown: CGFloat = 0
+    // (9) ナンパ＆成功後の動的ペアリング
+    var flirtTargetID: UUID? = nil
+    var flirtTimer: CGFloat = 0
+    var flirtCooldown: CGFloat = 0
+    var isTemporaryCouple: Bool = false
+    var mergedPartnerID: UUID? = nil
+    var isMergedIntoCouple: Bool = false
+    var coupleDestination: ShopKind? = nil
 }
 
 struct TownCyclist {

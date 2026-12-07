@@ -147,7 +147,7 @@ extension MiniTownEngine {
 
         // 7. Walking people (bright-time & moonlight subtle rim + rainy couple sharing an umbrella)
         let daylightRim = smoothedDaylightRim
-        for person in people where !person.isOffDuty && !person.isRiding && !person.isInShop && person.fade > 0.01 {
+        for person in people where !person.isOffDuty && !person.isMergedIntoCouple && !person.isRiding && !person.isInShop && person.fade > 0.01 {
             let groundY = min(14, groundSnowHeight(person.x) * 0.65)
             let personAlpha = alpha * person.fade
             if person.hasDog {
@@ -555,10 +555,12 @@ extension MiniTownEngine {
         ctx.setLineJoin(.round)
 
         let usingPhone = p.phoneTimer > 0 && !p.isShoveling && !p.isSweeping && p.buildingSnowmanID == nil && !chatting && sit < 0.1
+        let flirting = p.flirtTargetID != nil
         // Slight lean forward in snow/blizzard or when shoveling
         let shovelLean: CGFloat = p.isShoveling ? p.direction * (1.8 + cos(p.shovelPhase) * 1.4) : 0
         var leanX: CGFloat = p.isShoveling ? shovelLean : (weather.isSnowy ? p.direction * 1.6 : 0)
         if usingPhone { leanX += p.direction * 0.85 }
+        if flirting { leanX += p.direction * (0.9 + max(0, sin(clock * 6.0)) * 0.9) }
         if p.isSweeping { leanX = p.direction * (1.3 + sin(p.sweepPhase) * 1.0) }
         if p.tipsyTimer > 0 && !still { leanX += sin(p.walkPhase * 0.65) * 2.0 }
         leanX += p.direction * (nod * 0.9 + bowT * 2.4)

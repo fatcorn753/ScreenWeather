@@ -199,6 +199,11 @@ final class MiniTownEngine {
         for i in 0..<people.count {
             var p = people[i]
 
+            if p.isMergedIntoCouple {
+                people[i] = p
+                continue
+            }
+
             if p.isOffDuty {
                 if i < activePeopleLimit {
                     p.isOffDuty = false
@@ -217,6 +222,7 @@ final class MiniTownEngine {
             p.chatCooldown = max(0, p.chatCooldown - dt)
             p.shopCooldown = max(0, p.shopCooldown - dt)
             p.phoneCooldown = max(0, p.phoneCooldown - dt)
+            p.flirtCooldown = max(0, p.flirtCooldown - dt)
             if p.phoneTimer > 0 {
                 p.phoneTimer = max(0, p.phoneTimer - dt)
                 if wantsUmbrella || p.isInShop || p.isEnteringShop || p.isRiding || p.isBoarding || p.chatPartnerID != nil || p.isShoveling || p.isSweeping {
@@ -336,6 +342,71 @@ final class MiniTownEngine {
                         p.isRiding = true
                         p.stopIndex = nil
                     }
+                }
+            } else if let ftID = p.flirtTargetID {
+                // ナンパ中：相手の少し横を並走しながら声をかける
+                p.flirtTimer -= dt
+                if let tIdx = people.firstIndex(where: { $0.id == ftID }),
+                   !people[tIdx].isOffDuty, !people[tIdx].isMergedIntoCouple,
+                   !people[tIdx].isInShop, !people[tIdx].isEnteringShop,
+                   !people[tIdx].isRiding, people[tIdx].chatPartnerID == nil,
+                   abs(people[tIdx].x - p.x) < 42 {
+                    let target = people[tIdx]
+                    let desiredX = target.x - target.direction * 7.2
+                    let dx = desiredX - p.x
+                    if abs(dx) > 1.0 {
+                        let stepDir: CGFloat = dx >= 0 ? 1 : -1
+                        let spd = min(44, max(18, abs(dx) * 3.2))
+                        p.x += stepDir * spd * dt
+                        p.walkPhase += dt * (spd * 0.28)
+                    }
+                    p.direction = target.direction
+
+                    if p.flirtTimer <= 0 {
+                        p.flirtTargetID = nil
+                        if CGFloat.random(in: 0...1) < 0.38 {
+                            // ナンパ成功！2人はペア（カップル）として一緒に行動する
+                            p.isCouple = true
+                            p.isTemporaryCouple = true
+                            p.mergedPartnerID = ftID
+                            p.baseSpeed = CGFloat.random(in: 17...22)
+                            p.shopCooldown = 2.0
+                            p.flirtCooldown = CGFloat.random(in: 35...55)
+
+                            // 行き先をランダム決定（ホテル・居酒屋・カフェ・そのまま散歩してどっか行く）
+                            if currentTheme == .neon {
+                                let roll = CGFloat.random(in: 0...1)
+                                if roll < 0.42 {
+                                    p.coupleDestination = .hotel
+                                } else if roll < 0.76 && profile.izakayaOpen {
+                                    p.coupleDestination = .izakaya
+                                } else {
+                                    p.coupleDestination = nil
+                                }
+                            } else {
+                                let roll = CGFloat.random(in: 0...1)
+                                if roll < 0.38 && profile.izakayaOpen {
+                                    p.coupleDestination = .izakaya
+                                } else if roll < 0.68 && profile.cafeOpen {
+                                    p.coupleDestination = .cafe
+                                } else {
+                                    p.coupleDestination = nil
+                                }
+                            }
+
+                            people[tIdx].isMergedIntoCouple = true
+                            people[tIdx].flirtCooldown = CGFloat.random(in: 35...55)
+                        } else {
+                            // スルーされた！相手はちょっと早足で去り、こちらは一瞬立ち止まる
+                            people[tIdx].startledTimer = CGFloat.random(in: 1.4...2.0)
+                            people[tIdx].flirtCooldown = CGFloat.random(in: 20...35)
+                            p.pauseTimer = CGFloat.random(in: 1.2...1.8)
+                            p.flirtCooldown = CGFloat.random(in: 22...38)
+                        }
+                    }
+                } else {
+                    p.flirtTargetID = nil
+                    p.flirtCooldown = 14.0
                 }
             } else if let pid = p.chatPartnerID {
                 if let pj = people.firstIndex(where: { $0.id == pid }), people[pj].chatPartnerID == p.id {
@@ -467,17 +538,30 @@ final class MiniTownEngine {
                     }
                 }
 
-                // ネオン街のカップルはホテルの入口にときどき入っていく
+                // カップルの施設入店（ネオン街のホテル、またはナンパ成功ペアの行き先：居酒屋・カフェ・ホテル）
                 if p.isCouple && p.shopCooldown <= 0 && p.buildingSnowmanID == nil && !p.isShoveling {
                     if let bIdx = buildings.indices.first(where: { idx in
                         let b = buildings[idx]
-                        return b.hasShop && b.shopKind == .hotel && abs((b.x + b.shopDoorOffset) - p.x) < 4.5
+                        guard b.hasShop && abs((b.x + b.shopDoorOffset) - p.x) < 4.5 else { return false }
+                        if let dest = p.coupleDestination {
+                            guard b.shopKind == dest else { return false }
+                            switch dest {
+                            case .hotel: return true
+                            case .izakaya: return profile.izakayaOpen
+                            case .cafe: return profile.cafeOpen
+                            case .bookstore, .laundromat: return false
+                            }
+                        } else {
+                            return b.shopKind == .hotel
+                        }
                     }),
                        people.filter({ $0.shopBuildingIndex == bIdx }).count < 2,
-                       CGFloat.random(in: 0...1) < dt * 1.1 {
+                       CGFloat.random(in: 0...1) < dt * (p.coupleDestination != nil ? 2.8 : 1.1) {
                         p.shopBuildingIndex = bIdx
                         p.isEnteringShop = true
                         p.x = buildings[bIdx].x + buildings[bIdx].shopDoorOffset
+                        // 目的地に入店したら、退店後は普通に散歩して帰る
+                        p.coupleDestination = nil
                     }
                 }
 
@@ -554,17 +638,26 @@ final class MiniTownEngine {
 
             // Wrap around screen edges smoothly (or rest off-screen when fewer people are out)
             let xBeforeWrap = p.x
-            if p.x > size.width + 24 {
-                if i >= activePeopleLimit && !p.isRiding && !p.isInShop {
-                    p.isOffDuty = true
-                } else {
-                    p.x = -24
+            if p.x > size.width + 24 || p.x < -24 {
+                let wentRight = p.x > size.width + 24
+                // ナンパ成功で合流したカップルが画面外へ去ったら、元の2人に自然解除して街へ戻す
+                if p.isTemporaryCouple {
+                    p.isCouple = false
+                    p.isTemporaryCouple = false
+                    p.coupleDestination = nil
+                    p.baseSpeed = CGFloat.random(in: 18...30)
+                    if let partnerID = p.mergedPartnerID,
+                       let pIdx = people.firstIndex(where: { $0.id == partnerID }) {
+                        people[pIdx].isMergedIntoCouple = false
+                        people[pIdx].direction = wentRight ? -1 : 1
+                        people[pIdx].x = wentRight ? size.width + 18 : -18
+                    }
+                    p.mergedPartnerID = nil
                 }
-            } else if p.x < -24 {
                 if i >= activePeopleLimit && !p.isRiding && !p.isInShop {
                     p.isOffDuty = true
                 } else {
-                    p.x = size.width + 24
+                    p.x = wentRight ? -24 : size.width + 24
                 }
             }
             p.dogX += p.x - xBeforeWrap
@@ -605,6 +698,29 @@ final class MiniTownEngine {
                         people[idx].pauseTimer = 0
                     }
                     break outer
+                }
+            }
+        }
+
+        // 3.25. ナンパの開始（夕方〜深夜、特にネオン街で素面の1人歩き同士が近づいたとき）
+        let resolvedNow = resolvedMode(settings.townTimeMode)
+        let flirtActiveHours = (resolvedNow == .evening || resolvedNow == .night || resolvedNow == .lateNight)
+        let activeFlirts = people.filter { $0.flirtTargetID != nil }.count
+        let activeTempCouples = people.filter { $0.isTemporaryCouple }.count
+        if flirtActiveHours && activeFlirts < 1 && activeTempCouples < 2 {
+            let flirtRate: CGFloat = currentTheme == .neon ? 1.15 : 0.35
+            flirtOuter: for i in 0..<people.count {
+                let a = people[i]
+                guard isFlirtReady(a) else { continue }
+                for j in 0..<people.count where i != j {
+                    let b = people[j]
+                    guard isFlirtReady(b) else { continue }
+                    guard abs(a.x - b.x) < 20 else { continue }
+                    guard CGFloat.random(in: 0...1) < dt * flirtRate else { continue }
+                    people[i].flirtTargetID = b.id
+                    people[i].flirtTimer = CGFloat.random(in: 2.4...3.6)
+                    people[i].pauseTimer = 0
+                    break flirtOuter
                 }
             }
         }
@@ -894,13 +1010,26 @@ final class MiniTownEngine {
     }
 
     private func isChatReady(_ p: TownPerson) -> Bool {
-        !p.isCouple && !p.isOffDuty
+        !p.isCouple && !p.isOffDuty && !p.isMergedIntoCouple
+            && p.flirtTargetID == nil
             && p.chatPartnerID == nil && p.chatCooldown <= 0
             && !p.isShoveling && p.buildingSnowmanID == nil && p.pauseTimer <= 0
             && p.shelteredAmount < 0.05 && p.stopIndex == nil
             && !p.isRiding && !p.isBoarding && !p.isAlighting
             && !p.isSweeping && p.picnicID == nil && p.sitBlend < 0.05
             && p.fade >= 1 && p.x > 20 && p.x < size.width - 20
+    }
+
+    private func isFlirtReady(_ p: TownPerson) -> Bool {
+        !p.isCouple && !p.isOffDuty && !p.isMergedIntoCouple && !p.hasDog
+            && p.flirtTargetID == nil && p.flirtCooldown <= 0
+            && p.chatPartnerID == nil && p.stopIndex == nil
+            && !p.isRiding && !p.isBoarding && !p.isAlighting
+            && !p.isInShop && !p.isEnteringShop && !p.isExitingShop
+            && !p.isShoveling && p.buildingSnowmanID == nil
+            && !p.isSweeping && p.picnicID == nil && p.sitBlend < 0.05
+            && p.tipsyTimer <= 0 && p.phoneTimer <= 0 && p.startledTimer <= 0
+            && p.fade >= 1 && p.x > 40 && p.x < size.width - 40
     }
 
     /// 犬: 飼い主の少し前をトコトコ歩く。雪ではピョンピョン、雨は飼い主の近くを早足、立ち話中は尻尾ブンブン。
