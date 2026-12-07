@@ -55,7 +55,6 @@ final class WeatherState: ObservableObject {
     private enum Keys {
         static let appEnabled = "sw.appEnabled"
         static let weather = "sw.weather"
-        static let lastActiveWeather = "sw.lastActiveWeather"
         static let intensity = "sw.intensity"
         static let wind = "sw.wind"
         static let opacity = "sw.opacity"
@@ -83,14 +82,8 @@ final class WeatherState: ObservableObject {
         didSet {
             guard !isInitializing else { return }
             defaults.set(weather.rawValue, forKey: Keys.weather)
-            if weather != .off {
-                lastActiveWeather = weather
-                defaults.set(weather.rawValue, forKey: Keys.lastActiveWeather)
-            }
         }
     }
-
-    private(set) var lastActiveWeather: WeatherType = .rain
 
     @Published var intensity: Double = 0.65 {
         didSet { if !isInitializing { defaults.set(intensity, forKey: Keys.intensity) } }
@@ -167,11 +160,6 @@ final class WeatherState: ObservableObject {
         }
         if let raw = defaults.string(forKey: Keys.weather), let w = WeatherType(rawValue: raw) {
             weather = w
-        }
-        if let rawLast = defaults.string(forKey: Keys.lastActiveWeather), let w = WeatherType(rawValue: rawLast), w != .off {
-            lastActiveWeather = w
-        } else if weather != .off {
-            lastActiveWeather = weather
         }
         if defaults.object(forKey: Keys.intensity) != nil {
             intensity = max(0.1, min(1.0, defaults.double(forKey: Keys.intensity)))
@@ -252,14 +240,6 @@ final class WeatherState: ObservableObject {
 
     func toggleAppEnabled() {
         isAppEnabled.toggle()
-    }
-
-    func toggleOnOff() {
-        if weather == .off {
-            weather = lastActiveWeather
-        } else {
-            weather = .off
-        }
     }
 
     func refreshLaunchAtLoginStatus() {

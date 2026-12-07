@@ -1,0 +1,234 @@
+import AppKit
+import CoreGraphics
+
+enum RoofStyle {
+    case flat
+    case gabled
+    case slopedLeft
+    case slopedRight
+}
+
+struct TownWindow {
+    let col: Int
+    let row: Int
+    var isLit: Bool
+    var warmth: CGFloat   // 0 = warm amber, 1 = soft yellow-white
+}
+
+enum ShopKind {
+    case cafe
+    case bookstore
+}
+
+struct TownBuilding {
+    let x: CGFloat
+    let width: CGFloat
+    let height: CGFloat
+    let roofStyle: RoofStyle
+    let roofHeight: CGFloat
+    let shade: CGFloat    // 0.08 ... 0.18 darkness
+    let depthLayer: Int   // 0 = background, 1 = foreground
+    let cols: Int
+    let rows: Int
+    var windows: [TownWindow]
+    var snowDepth: CGFloat = 0
+    // (1) 煙突
+    var hasChimney: Bool = false
+    var chimneyOffset: CGFloat = 0     // 建物左端からの x
+    var smokeTimer: CGFloat = 0
+    var smokeFactor: CGFloat = 1
+    // (2) 物干し（屋上 or ベランダ）& 干す/取り込む住人
+    var hasClothesline: Bool = false
+    var isBalconyLaundry: Bool = false
+    var balconyY: CGFloat = 0
+    var laundryAmount: CGFloat = 1     // 1 = 干してある, 0 = 取り込み済み
+    var laundryPersonFade: CGFloat = 0 // 0...1 作業中の住人の表示度
+    var laundryIsRetrieving: Bool = false
+    var laundryHues: [CGFloat] = []
+    var laundrySeed: CGFloat = 0
+    // (6) 1階の小さなお店(カフェ / 本屋)
+    var hasShop: Bool = false
+    var shopKind: ShopKind = .cafe
+    var shopAwningHue: CGFloat = 0.02
+    var shopDoorOffset: CGFloat = 10
+    var shopDoorOpen: CGFloat = 0
+    var shopResidentGuests: Int = 1    // 店内でくつろぐ常連客 (0...2)
+    var shopCafePhase: CGFloat = 0     // コーヒーを飲む・話すアニメーション位相
+    var shopResidentTimer: CGFloat = 20
+
+    var roofTopY: CGFloat {
+        height + roofHeight
+    }
+}
+
+struct StreetLamp {
+    let x: CGFloat
+    let height: CGFloat
+}
+
+struct TownTree {
+    let x: CGFloat
+    let trunkHeight: CGFloat
+    let crownRadius: CGFloat
+    var snowDepth: CGFloat = 0
+}
+
+struct TownPerson {
+    var x: CGFloat
+    var direction: CGFloat        // +1 right, -1 left
+    var baseSpeed: CGFloat        // pt/s
+    var walkPhase: CGFloat
+    var height: CGFloat           // 14 ... 18 pt
+    var umbrellaHue: CGFloat      // colorful small umbrellas
+    var umbrellaOpen: CGFloat     // 0.0 (closed) ... 1.0 (open)
+    var umbrellaTilt: CGFloat
+    var startledTimer: CGFloat    // brief speed-up on lightning
+    var pauseTimer: CGFloat       // occasional brief stop
+    var shelteredAmount: CGFloat = 0  // 0...1 when sharing the mouse umbrella
+    var heartPhase: CGFloat = 0
+    var buildingSnowmanID: UUID? = nil
+    var isShoveling: Bool = false
+    var shovelPhase: CGFloat = 0
+    var shovelDuration: CGFloat = 0
+    var didScoopThisCycle: Bool = false
+
+    let id = UUID()
+    var standing: Bool = false        // 毎フレーム更新。立ち止まり中の描画用
+    var idlePhase: CGFloat = CGFloat.random(in: 0...(2 * .pi))
+    var fade: CGFloat = 1             // 電停での乗降フェード
+    // (4) 犬
+    var hasDog: Bool = false
+    var dogX: CGFloat = 0
+    var dogPhase: CGFloat = 0
+    var dogTail: CGFloat = 0
+    var dogHop: CGFloat = 0
+    var dogCoat: Int = 0
+    // (3) 立ち話
+    var chatPartnerID: UUID? = nil
+    var chatTimer: CGFloat = 0
+    var chatPhase: CGFloat = 0
+    var chatRole: CGFloat = 0
+    var chatSlotX: CGFloat = 0
+    var chatOriginalDirection: CGFloat = 1
+    var chatCooldown: CGFloat = 0
+    // (3) 電停
+    var stopIndex: Int? = nil
+    var waitTimer: CGFloat = 0
+    var isBoarding: Bool = false
+    var boardDelay: CGFloat = 0
+    var boardTargetX: CGFloat = 0
+    var isRiding: Bool = false
+    var isAlighting: Bool = false
+    var alightDelay: CGFloat = 0      // 降車時の時間差
+    var isOffDuty: Bool = false       // 時間帯(夜/深夜など)でお休み中
+    // (5) 落ち葉掃き / お花見
+    var isSweeping: Bool = false
+    var sweepPhase: CGFloat = 0
+    var sweepDuration: CGFloat = 0
+    var sweepPileID: UUID? = nil
+    var picnicID: UUID? = nil
+    var seatX: CGFloat = 0
+    var isSitting: Bool = false
+    var sitBlend: CGFloat = 0
+    // (6) お店への出入り & 買い物紙袋
+    var shopBuildingIndex: Int? = nil
+    var shopTimer: CGFloat = 0
+    var isEnteringShop: Bool = false
+    var isInShop: Bool = false
+    var isExitingShop: Bool = false
+    var bagTimer: CGFloat = 0
+    var shopCooldown: CGFloat = 0
+    // (7) 雨の日に相合い傘で歩く2人組
+    var isCouple: Bool = false
+}
+
+struct TownCyclist {
+    var x: CGFloat
+    var direction: CGFloat        // +1 right, -1 left
+    var baseSpeed: CGFloat        // 42 ... 56 pt/s
+    var pedalPhase: CGFloat
+    var wheelAngle: CGFloat
+    var frameHue: CGFloat
+    var raincoatHue: CGFloat
+    var active: Bool
+    var cooldown: CGFloat
+}
+
+struct TownSnowman {
+    let id: UUID = UUID()
+    let x: CGFloat
+    var progress: CGFloat         // 0.0 ... 1.0
+    var scale: CGFloat            // 0.85 ... 1.15
+    var scarfHue: CGFloat
+    var isComplete: Bool = false
+}
+
+struct TownCar {
+    var x: CGFloat
+    var direction: CGFloat        // +1 right, -1 left
+    var speed: CGFloat
+    var length: CGFloat
+    var height: CGFloat
+    var colorHue: CGFloat
+    var isOffDuty: Bool = false
+}
+
+struct TownTram {
+    var x: CGFloat
+    var direction: CGFloat
+    var speed: CGFloat
+    var length: CGFloat
+    var height: CGFloat
+    var active: Bool
+    var cooldown: CGFloat
+    var currentSpeed: CGFloat = 0
+    var isDwelling: Bool = false
+    var dwellTimer: CGFloat = 0
+    var servedStops: Set<Int> = []
+}
+
+struct TramStop {
+    let x: CGFloat
+}
+
+struct SmokePuff {
+    var x: CGFloat
+    var y: CGFloat
+    var vy: CGFloat
+    var age: CGFloat
+    var life: CGFloat
+    var radius: CGFloat
+    var peak: CGFloat
+    var seed: CGFloat
+}
+
+struct LeafPile {
+    let id = UUID()
+    var x: CGFloat
+    var amount: CGFloat
+    var isBurning: Bool = false
+    var burnTimer: CGFloat = 0
+    var smokeTimer: CGFloat = 0
+    var glowPhase: CGFloat = CGFloat.random(in: 0...(2 * .pi))
+}
+
+struct PicnicSpot {
+    let id = UUID()
+    var x: CGFloat
+    var amount: CGFloat = 0
+    var age: CGFloat = 0
+    var hue: CGFloat
+}
+
+struct TownPuddle {
+    let x: CGFloat
+    let width: CGFloat
+    let hasWarmReflection: Bool
+}
+
+struct PuddleRipple {
+    let x: CGFloat
+    let maxRadius: CGFloat
+    var life: CGFloat
+    var maxLife: CGFloat
+}
