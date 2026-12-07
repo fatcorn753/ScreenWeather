@@ -50,6 +50,20 @@ enum TownTimeMode: String, CaseIterable, Identifiable {
     var id: String { rawValue }
 }
 
+enum TownTheme: String, CaseIterable, Identifiable {
+    case residential = "いつもの街"
+    case neon = "ネオン街"
+
+    var id: String { rawValue }
+
+    var symbolName: String {
+        switch self {
+        case .residential: return "building.2"
+        case .neon: return "sparkles"
+        }
+    }
+}
+
 @MainActor
 final class WeatherState: ObservableObject {
     private enum Keys {
@@ -65,6 +79,7 @@ final class WeatherState: ObservableObject {
         static let lightMode = "sw.lightMode"
         static let hideInFullscreen = "sw.hideInFullscreen"
         static let town = "sw.town"
+        static let townTheme = "sw.townTheme"
         static let townTimeMode = "sw.townTimeMode"
         static let townCelestial = "sw.townCelestial"
         static let liveWeatherSync = "sw.liveWeatherSync"
@@ -125,6 +140,10 @@ final class WeatherState: ObservableObject {
 
     @Published var townEnabled: Bool = true {
         didSet { if !isInitializing { defaults.set(townEnabled, forKey: Keys.town) } }
+    }
+
+    @Published var townTheme: TownTheme = .residential {
+        didSet { if !isInitializing { defaults.set(townTheme.rawValue, forKey: Keys.townTheme) } }
     }
 
     @Published var townTimeMode: TownTimeMode = .world {
@@ -190,6 +209,9 @@ final class WeatherState: ObservableObject {
         }
         if defaults.object(forKey: Keys.town) != nil {
             townEnabled = defaults.bool(forKey: Keys.town)
+        }
+        if let rawTheme = defaults.string(forKey: Keys.townTheme), let theme = TownTheme(rawValue: rawTheme) {
+            townTheme = theme
         }
         if let rawMode = defaults.string(forKey: Keys.townTimeMode), let mode = TownTimeMode(rawValue: rawMode) {
             townTimeMode = mode

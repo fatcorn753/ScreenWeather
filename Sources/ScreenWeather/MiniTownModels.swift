@@ -20,6 +20,22 @@ enum ShopKind {
     case bookstore
     case izakaya
     case laundromat
+    case hotel
+}
+
+enum NeonSignKind {
+    case verticalBar
+    case heart
+}
+
+struct TownNeonSign {
+    let x: CGFloat
+    let y: CGFloat
+    let width: CGFloat
+    let height: CGFloat
+    let hue: CGFloat
+    let kind: NeonSignKind
+    let flickerSeed: CGFloat
 }
 
 struct TownBuilding {
@@ -173,6 +189,7 @@ struct TownCar {
     var length: CGFloat
     var height: CGFloat
     var colorHue: CGFloat
+    var isTaxi: Bool = false
     var isOffDuty: Bool = false
 }
 
@@ -227,6 +244,7 @@ struct TownPuddle {
     let x: CGFloat
     let width: CGFloat
     let hasWarmReflection: Bool
+    var neonHue: CGFloat? = nil
 }
 
 struct PuddleRipple {

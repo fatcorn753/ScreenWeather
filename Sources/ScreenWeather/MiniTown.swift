@@ -17,6 +17,8 @@ final class MiniTownEngine {
     private(set) var picnics: [PicnicSpot] = []
     private(set) var puddles: [TownPuddle] = []
     private(set) var ripples: [PuddleRipple] = []
+    private(set) var neonSigns: [TownNeonSign] = []
+    private(set) var currentTheme: TownTheme = .residential
     private(set) var stalker = TownStalkerEvent()
     private(set) var chase = TownChaseEvent()
     var puddleAmount: CGFloat = 0
@@ -103,6 +105,10 @@ final class MiniTownEngine {
         onScoopSnow: (CGFloat, CGFloat) -> Void
     ) {
         guard size.width > 0 else { return }
+        if settings.townTheme != currentTheme {
+            currentTheme = settings.townTheme
+            generateTown(width: size.width)
+        }
         clock += dt
         if settings.townTimeMode == .world {
             // 1日 = 600秒 (10分) → 実時間25秒で街の1時間
@@ -257,11 +263,17 @@ final class MiniTownEngine {
                 if p.shopTimer <= 0 {
                     p.isInShop = false
                     p.isExitingShop = true
-                    if let bIdx = p.shopBuildingIndex, buildings.indices.contains(bIdx), buildings[bIdx].shopKind == .izakaya {
-                        // 居酒屋帰りは紙袋ではなくほんのり千鳥足
-                        p.tipsyTimer = CGFloat.random(in: 20...34)
-                    } else {
-                        p.bagTimer = CGFloat.random(in: 24...42)
+                    if let bIdx = p.shopBuildingIndex, buildings.indices.contains(bIdx) {
+                        switch buildings[bIdx].shopKind {
+                        case .izakaya:
+                            // 居酒屋帰りは紙袋ではなくほんのり千鳥足
+                            p.tipsyTimer = CGFloat.random(in: 20...34)
+                        case .hotel:
+                            // ホテル帰りはそのまま静かに歩き出す
+                            break
+                        case .cafe, .bookstore, .laundromat:
+                            p.bagTimer = CGFloat.random(in: 24...42)
+                        }
                     }
                     p.direction = Bool.random() ? 1 : -1
                     p.shopCooldown = CGFloat.random(in: 35...60)
@@ -441,6 +453,20 @@ final class MiniTownEngine {
                     }
                 }
 
+                // ネオン街のカップルはホテルの入口にときどき入っていく
+                if p.isCouple && p.shopCooldown <= 0 && p.buildingSnowmanID == nil && !p.isShoveling {
+                    if let bIdx = buildings.indices.first(where: { idx in
+                        let b = buildings[idx]
+                        return b.hasShop && b.shopKind == .hotel && abs((b.x + b.shopDoorOffset) - p.x) < 4.5
+                    }),
+                       people.filter({ $0.shopBuildingIndex == bIdx }).count < 2,
+                       CGFloat.random(in: 0...1) < dt * 1.1 {
+                        p.shopBuildingIndex = bIdx
+                        p.isEnteringShop = true
+                        p.x = buildings[bIdx].x + buildings[bIdx].shopDoorOffset
+                    }
+                }
+
                 // 電停で待つ(朝・夕は列を作って並ぶ) / 落ち葉掃き / カフェ入店（相合い傘カップルは散歩を続ける）
                 if !p.isCouple && p.buildingSnowmanID == nil && !p.isShoveling && p.sitBlend < 0.2 {
                     if profile.tramRunning, !p.hasDog, !stops.isEmpty, !tram.isDwelling,
@@ -471,6 +497,7 @@ final class MiniTownEngine {
                                   case .izakaya: return profile.izakayaOpen
                                   case .laundromat: return true // 24時間営業
                                   case .cafe, .bookstore: return profile.cafeOpen
+                                  case .hotel: return false
                                   }
                               }),
                               people.filter({ $0.shopBuildingIndex == bIdx }).count < 2,
@@ -733,6 +760,57 @@ final class MiniTownEngine {
     }
 
     func dayCycleProfile(for mode: TownTimeMode) -> DayCycleProfile {
+        if currentTheme == .neon {
+            // ネオン街は昼夜逆転: 朝〜昼は静かに眠り、夕方から灯り始め、夜〜深夜に賑わう
+            switch resolvedMode(mode) {
+            case .morning:
+                return DayCycleProfile(
+                    activePeopleRatio: 0.24, walkSpeedMult: 0.90,
+                    activeCarRatio: 0.32,
+                    cyclistsEnabled: false, cyclistCooldownRange: 20.0...40.0,
+                    tramRunning: false, tramCooldownRange: 30.0...60.0,
+                    maxQueuePerStop: 0, queueJoinRate: 0,
+                    cafeOpen: false, izakayaOpen: false, laundryAllowed: false
+                )
+            case .day:
+                return DayCycleProfile(
+                    activePeopleRatio: 0.32, walkSpeedMult: 0.92,
+                    activeCarRatio: 0.40,
+                    cyclistsEnabled: false, cyclistCooldownRange: 20.0...40.0,
+                    tramRunning: false, tramCooldownRange: 30.0...60.0,
+                    maxQueuePerStop: 0, queueJoinRate: 0,
+                    cafeOpen: false, izakayaOpen: false, laundryAllowed: false
+                )
+            case .evening:
+                return DayCycleProfile(
+                    activePeopleRatio: 0.72, walkSpeedMult: 1.00,
+                    activeCarRatio: 0.78,
+                    cyclistsEnabled: false, cyclistCooldownRange: 20.0...40.0,
+                    tramRunning: false, tramCooldownRange: 30.0...60.0,
+                    maxQueuePerStop: 0, queueJoinRate: 0,
+                    cafeOpen: false, izakayaOpen: true, laundryAllowed: false
+                )
+            case .night, .world, .real:
+                return DayCycleProfile(
+                    activePeopleRatio: 0.98, walkSpeedMult: 1.04,
+                    activeCarRatio: 0.96,
+                    cyclistsEnabled: false, cyclistCooldownRange: 20.0...40.0,
+                    tramRunning: false, tramCooldownRange: 30.0...60.0,
+                    maxQueuePerStop: 0, queueJoinRate: 0,
+                    cafeOpen: false, izakayaOpen: true, laundryAllowed: false
+                )
+            case .lateNight:
+                return DayCycleProfile(
+                    activePeopleRatio: 0.85, walkSpeedMult: 0.96,
+                    activeCarRatio: 0.92,
+                    cyclistsEnabled: false, cyclistCooldownRange: 20.0...40.0,
+                    tramRunning: false, tramCooldownRange: 30.0...60.0,
+                    maxQueuePerStop: 0, queueJoinRate: 0,
+                    cafeOpen: false, izakayaOpen: true, laundryAllowed: false
+                )
+            }
+        }
+
         switch resolvedMode(mode) {
         case .morning:
             // 通勤・通学ラッシュ: 人・車・自転車が多く、電停に乗車の列ができる
@@ -1224,14 +1302,16 @@ final class MiniTownEngine {
         picnics.removeAll()
         puddles.removeAll()
         ripples.removeAll()
+        neonSigns.removeAll()
         tram = TownTram(x: -120, direction: 1, speed: 52, length: 68, height: 18, active: false, cooldown: 5.0)
+        let isNeon = (currentTheme == .neon)
 
         // Background skyline layer (softer, slightly taller silhouettes)
         var x: CGFloat = -10
         while x < width + 20 {
-            let w = CGFloat.random(in: 42...88)
-            let h = CGFloat.random(in: 54...108)
-            let style: RoofStyle = Bool.random() ? .flat : (Bool.random() ? .slopedLeft : .slopedRight)
+            let w = CGFloat.random(in: isNeon ? 44...84 : 42...88)
+            let h = CGFloat.random(in: isNeon ? 58...106 : 54...108)
+            let style: RoofStyle = isNeon ? .flat : (Bool.random() ? .flat : (Bool.random() ? .slopedLeft : .slopedRight))
             let roofH: CGFloat = style == .flat ? 0 : CGFloat.random(in: 8...18)
             buildings.append(makeBuilding(
                 x: x, width: w, height: h,
@@ -1239,14 +1319,14 @@ final class MiniTownEngine {
                 shade: CGFloat.random(in: 0.14...0.20),
                 depthLayer: 0
             ))
-            x += w + CGFloat.random(in: 4...22)
+            x += w + CGFloat.random(in: isNeon ? 3...14 : 4...22)
         }
 
         // Foreground cozy houses, shops & apartments with gaps for trees and lamps
         x = CGFloat.random(in: 8...28)
         while x < width - 20 {
             let roll = CGFloat.random(in: 0...1)
-            if roll < 0.22 {
+            if !isNeon && roll < 0.22 {
                 // Small park gap with tree & street lamp
                 let treeX = x + CGFloat.random(in: 14...28)
                 trees.append(TownTree(
@@ -1256,10 +1336,10 @@ final class MiniTownEngine {
                 ))
                 x += CGFloat.random(in: 46...68)
             } else {
-                let w = CGFloat.random(in: 38...78)
-                let h = CGFloat.random(in: 32...74)
+                let w = CGFloat.random(in: isNeon ? 44...78 : 38...78)
+                let h = CGFloat.random(in: isNeon ? 44...84 : 32...74)
                 let styles: [RoofStyle] = [.gabled, .gabled, .flat, .slopedLeft, .slopedRight]
-                let style = styles.randomElement() ?? .gabled
+                let style: RoofStyle = isNeon ? .flat : (styles.randomElement() ?? .gabled)
                 let roofH: CGFloat = style == .flat ? 0 : (style == .gabled ? CGFloat.random(in: 14...24) : CGFloat.random(in: 8...14))
                 buildings.append(makeBuilding(
                     x: x, width: w, height: h,
@@ -1267,50 +1347,58 @@ final class MiniTownEngine {
                     shade: CGFloat.random(in: 0.08...0.13),
                     depthLayer: 1
                 ))
-                x += w + CGFloat.random(in: 6...24)
+                x += w + CGFloat.random(in: isNeon ? 4...14 : 6...24)
             }
         }
 
-        // 煙突(三角屋根の一部)・屋上物干し(平屋根の一部)・ベランダ物干し(中層階の一部)
-        let laundryHues: [CGFloat] = [0.02, 0.09, 0.14, 0.33, 0.56, 0.62, 0.88, 0.96]
-        var balconyCount = 0
-        for i in buildings.indices where buildings[i].depthLayer == 1 {
-            let b = buildings[i]
-            if b.roofStyle == .gabled && b.width >= 40 && CGFloat.random(in: 0...1) < 0.6 {
-                let side: CGFloat = Bool.random() ? 1 : -1
-                buildings[i].hasChimney = true
-                buildings[i].chimneyOffset = b.width * (0.5 + side * CGFloat.random(in: 0.2...0.3))
-                buildings[i].smokeFactor = CGFloat.random(in: 0.6...1.2)
-                buildings[i].smokeTimer = CGFloat.random(in: 0...2)
-            } else if b.roofStyle == .flat && b.width >= 44 && CGFloat.random(in: 0...1) < 0.55 {
-                buildings[i].hasClothesline = true
-                buildings[i].isBalconyLaundry = false
-                buildings[i].laundryHues = (0..<4).map { _ in laundryHues.randomElement() ?? 0.02 }
-                buildings[i].laundrySeed = CGFloat.random(in: 0...(2 * .pi))
-            }
+        // 煙突(三角屋根の一部)・屋上物干し(平屋根の一部)・ベランダ物干し(中層階の一部) — ネオン街では非表示
+        if !isNeon {
+            let laundryHues: [CGFloat] = [0.02, 0.09, 0.14, 0.33, 0.56, 0.62, 0.88, 0.96]
+            var balconyCount = 0
+            for i in buildings.indices where buildings[i].depthLayer == 1 {
+                let b = buildings[i]
+                if b.roofStyle == .gabled && b.width >= 40 && CGFloat.random(in: 0...1) < 0.6 {
+                    let side: CGFloat = Bool.random() ? 1 : -1
+                    buildings[i].hasChimney = true
+                    buildings[i].chimneyOffset = b.width * (0.5 + side * CGFloat.random(in: 0.2...0.3))
+                    buildings[i].smokeFactor = CGFloat.random(in: 0.6...1.2)
+                    buildings[i].smokeTimer = CGFloat.random(in: 0...2)
+                } else if b.roofStyle == .flat && b.width >= 44 && CGFloat.random(in: 0...1) < 0.55 {
+                    buildings[i].hasClothesline = true
+                    buildings[i].isBalconyLaundry = false
+                    buildings[i].laundryHues = (0..<4).map { _ in laundryHues.randomElement() ?? 0.02 }
+                    buildings[i].laundrySeed = CGFloat.random(in: 0...(2 * .pi))
+                }
 
-            // 屋上物干しがない中〜高層の建物にベランダ物干しを2〜3軒配置
-            if !buildings[i].hasClothesline && b.height >= 44 && b.width >= 42 && balconyCount < 3 && CGFloat.random(in: 0...1) < 0.45 {
-                buildings[i].hasClothesline = true
-                buildings[i].isBalconyLaundry = true
-                buildings[i].balconyY = max(22, min(b.height - 16, b.height * 0.52))
-                buildings[i].laundryHues = (0..<4).map { _ in laundryHues.randomElement() ?? 0.56 }
-                buildings[i].laundrySeed = CGFloat.random(in: 0...(2 * .pi))
-                balconyCount += 1
+                // 屋上物干しがない中〜高層の建物にベランダ物干しを2〜3軒配置
+                if !buildings[i].hasClothesline && b.height >= 44 && b.width >= 42 && balconyCount < 3 && CGFloat.random(in: 0...1) < 0.45 {
+                    buildings[i].hasClothesline = true
+                    buildings[i].isBalconyLaundry = true
+                    buildings[i].balconyY = max(22, min(b.height - 16, b.height * 0.52))
+                    buildings[i].laundryHues = (0..<4).map { _ in laundryHues.randomElement() ?? 0.56 }
+                    buildings[i].laundrySeed = CGFloat.random(in: 0...(2 * .pi))
+                    balconyCount += 1
+                }
             }
         }
 
-        // 1階の小さなお店(カフェ + 本屋さん + 居酒屋 + 24時間コインランドリー)
+        // 1階の小さなお店（いつもの街: カフェ/本屋/居酒屋/コインランドリー、ネオン街: ホテル2軒 + 居酒屋/バー）
         let shopCandidates = buildings.indices.filter { idx in
             let b = buildings[idx]
             return b.depthLayer == 1 && b.width >= 48 && b.height >= 36 && b.x > 40 && (b.x + b.width) < (width - 40)
         }.shuffled()
-        let shopOrder: [(ShopKind, CGFloat)] = [
-            (.cafe, 0.02),       // レンガ赤オーニングのカフェ
-            (.bookstore, 0.38),  // 深緑オーニングの本屋さん
-            (.izakaya, 0.62),    // 紺色の暖簾＆赤ちょうちんの居酒屋
-            (.laundromat, 0.56)  // 24時間営業の青いコインランドリー
-        ]
+        let shopOrder: [(ShopKind, CGFloat)] = isNeon
+            ? [
+                (.hotel, 0.90),    // ピンクネオンのホテル
+                (.hotel, 0.78),    // パープルネオンのホテル
+                (.izakaya, 0.62)   // 夜更けの酒場
+            ]
+            : [
+                (.cafe, 0.02),       // レンガ赤オーニングのカフェ
+                (.bookstore, 0.38),  // 深緑オーニングの本屋さん
+                (.izakaya, 0.62),    // 紺色の暖簾＆赤ちょうちんの居酒屋
+                (.laundromat, 0.56)  // 24時間営業の青いコインランドリー
+            ]
         var placedShopXs: [CGFloat] = []
         for idx in shopCandidates {
             guard placedShopXs.count < shopOrder.count else { break }
@@ -1320,15 +1408,71 @@ final class MiniTownEngine {
             buildings[idx].hasShop = true
             buildings[idx].shopKind = kind
             buildings[idx].shopAwningHue = hue
-            buildings[idx].shopDoorOffset = buildings[idx].width - 10.5
-            buildings[idx].shopResidentGuests = (kind == .bookstore || kind == .laundromat) ? 1 : 2
+            buildings[idx].shopDoorOffset = kind == .hotel ? buildings[idx].width * 0.5 : (buildings[idx].width - 10.5)
+            buildings[idx].shopResidentGuests = (kind == .bookstore || kind == .laundromat || kind == .hotel) ? 1 : 2
             buildings[idx].shopCafePhase = CGFloat.random(in: 0...(2 * .pi))
             buildings[idx].shopResidentTimer = CGFloat.random(in: 18...34)
             placedShopXs.append(cx)
         }
 
-        // 路面電車の電停(1〜2か所、木やカフェのドアと重ならない位置に調整)
-        if width > 520 {
+        // ネオン街の看板（文字なし・縦型ネオン看板 & ハート型ネオン）
+        if isNeon {
+            let neonHues: [CGFloat] = [0.90, 0.80, 0.52, 0.97, 0.74]
+            for b in buildings where b.depthLayer == 1 {
+                if b.hasShop && b.shopKind == .hotel {
+                    // ホテル上部にハート型ネオン
+                    neonSigns.append(TownNeonSign(
+                        x: b.x + b.width * 0.5,
+                        y: b.height - 13,
+                        width: 12,
+                        height: 11,
+                        hue: b.shopAwningHue,
+                        kind: .heart,
+                        flickerSeed: CGFloat.random(in: 0...(2 * .pi))
+                    ))
+                    // ビル側面に縦型ネオン看板
+                    let sideX = b.x + (Bool.random() ? 6.5 : b.width - 6.5)
+                    neonSigns.append(TownNeonSign(
+                        x: sideX,
+                        y: max(30, b.height * 0.58),
+                        width: 7.5,
+                        height: min(24, b.height * 0.36),
+                        hue: neonHues.randomElement() ?? 0.52,
+                        kind: .verticalBar,
+                        flickerSeed: CGFloat.random(in: 0...(2 * .pi))
+                    ))
+                } else if b.height >= 48 && CGFloat.random(in: 0...1) < 0.72 {
+                    let isHeart = CGFloat.random(in: 0...1) < 0.28
+                    if isHeart {
+                        neonSigns.append(TownNeonSign(
+                            x: b.x + b.width * CGFloat.random(in: 0.32...0.68),
+                            y: b.height - CGFloat.random(in: 12...18),
+                            width: 10,
+                            height: 9.5,
+                            hue: [0.90, 0.97, 0.82].randomElement() ?? 0.90,
+                            kind: .heart,
+                            flickerSeed: CGFloat.random(in: 0...(2 * .pi))
+                        ))
+                    } else {
+                        let onLeft = Bool.random()
+                        let signX = onLeft ? (b.x + 5.5) : (b.x + b.width - 5.5)
+                        let signH = min(26, max(15, b.height * 0.38))
+                        neonSigns.append(TownNeonSign(
+                            x: signX,
+                            y: max(28, b.height - signH * 0.5 - 6),
+                            width: CGFloat.random(in: 6.5...9.0),
+                            height: signH,
+                            hue: neonHues.randomElement() ?? 0.52,
+                            kind: .verticalBar,
+                            flickerSeed: CGFloat.random(in: 0...(2 * .pi))
+                        ))
+                    }
+                }
+            }
+        }
+
+        // 路面電車の電停(1〜2か所、木やカフェのドアと重ならない位置に調整) — いつもの街のみ
+        if !isNeon && width > 520 {
             let preferred: [CGFloat] = width > 900 ? [width * 0.30, width * 0.72] : [width * 0.36]
             for baseX in preferred {
                 var sx = baseX
@@ -1374,8 +1518,9 @@ final class MiniTownEngine {
             lx += CGFloat.random(in: 160...235)
         }
 
-        // 雨の日の水たまり候補（2〜3か所、街灯やカフェの近くには温かい反射が付く）
-        let puddleCount = width > 900 ? 3 : 2
+        // 雨の日の水たまり候補（ネオン街ではピンク・シアン・紫のネオン反射が付く）
+        let puddleCount = isNeon ? (width > 900 ? 4 : 3) : (width > 900 ? 3 : 2)
+        let puddleNeonHues: [CGFloat] = [0.90, 0.52, 0.78, 0.96]
         for idx in 0..<puddleCount {
             let base = width * (CGFloat(idx) + 0.5) / CGFloat(puddleCount)
             let px = max(60, min(width - 60, base + CGFloat.random(in: -70...70)))
@@ -1384,14 +1529,16 @@ final class MiniTownEngine {
             puddles.append(TownPuddle(
                 x: px,
                 width: CGFloat.random(in: 28...44),
-                hasWarmReflection: nearLight
+                hasWarmReflection: isNeon ? false : nearLight,
+                neonHue: isNeon ? puddleNeonHues[idx % puddleNeonHues.count] : nil
             ))
         }
 
-        // Mini pedestrians (朝・夕のラッシュも余裕を持って表現できる人数プール)
+        // Mini pedestrians (ネオン街はカップル2〜3組が多めに歩く)
         let personCount = max(7, min(16, Int(width / 135)))
-        let dogOwnerIndices = Set((0..<personCount).shuffled().prefix(personCount >= 8 ? 2 : 1))
-        let coupleIndex = (0..<personCount).first(where: { !dogOwnerIndices.contains($0) })
+        let dogOwnerIndices: Set<Int> = isNeon ? [] : Set((0..<personCount).shuffled().prefix(personCount >= 8 ? 2 : 1))
+        let coupleTargetCount = isNeon ? min(3, max(2, personCount / 4)) : 1
+        let coupleIndices = Set((0..<personCount).filter { !dogOwnerIndices.contains($0) }.prefix(coupleTargetCount))
         let umbrellaHues: [CGFloat] = [0.02, 0.09, 0.14, 0.56, 0.62, 0.88, 0.96]
         for idx in 0..<personCount {
             let dir: CGFloat = Bool.random() ? 1 : -1
@@ -1413,45 +1560,49 @@ final class MiniTownEngine {
                 person.dogX = px + dir * 12
                 person.dogCoat = Int.random(in: 0...2)
                 person.dogPhase = CGFloat.random(in: 0...(2 * .pi))
-            } else if idx == coupleIndex {
+            } else if coupleIndices.contains(idx) {
                 person.isCouple = true
                 person.baseSpeed = CGFloat.random(in: 17...23)
             }
             people.append(person)
         }
 
-        // Miniature cars along the bottom road (朝・夕ラッシュ用に最大5台プール)
-        let carCount = max(3, min(5, Int(width / 340)))
+        // Miniature cars along the bottom road (ネオン街は行灯付きのタクシーが中心)
+        let carCount = isNeon ? max(4, min(6, Int(width / 280))) : max(3, min(5, Int(width / 340)))
         let carHues: [CGFloat] = [0.02, 0.58, 0.12, 0.35, 0.78]
         for idx in 0..<carCount {
             let dir: CGFloat = idx % 2 == 0 ? 1 : -1
+            let isTaxi = isNeon && (idx != carCount - 1)
             cars.append(TownCar(
                 x: CGFloat.random(in: 0...width),
                 direction: dir,
-                speed: CGFloat.random(in: 62...96),
+                speed: CGFloat.random(in: isTaxi ? 58...86 : 62...96),
                 length: CGFloat.random(in: 24...30),
                 height: CGFloat.random(in: 9.5...11.5),
-                colorHue: carHues[idx % carHues.count]
+                colorHue: isTaxi ? (idx % 2 == 0 ? 0.13 : 0.62) : carHues[idx % carHues.count],
+                isTaxi: isTaxi
             ))
         }
 
-        // Cyclists gliding past on the street
-        let cyclistCount = width > 900 ? 2 : 1
-        let bikeHues: [CGFloat] = [0.56, 0.04, 0.38, 0.11]
-        let coatHues: [CGFloat] = [0.13, 0.55, 0.04] // マスタード黄・淡ブルー・赤系レインコート
-        for idx in 0..<cyclistCount {
-            let dir: CGFloat = idx % 2 == 0 ? 1 : -1
-            cyclists.append(TownCyclist(
-                x: idx == 0 ? CGFloat.random(in: width * 0.15 ... width * 0.85) : (dir > 0 ? -36 : width + 36),
-                direction: dir,
-                baseSpeed: CGFloat.random(in: 42...56),
-                pedalPhase: CGFloat.random(in: 0...(2 * .pi)),
-                wheelAngle: 0,
-                frameHue: bikeHues[idx % bikeHues.count],
-                raincoatHue: coatHues[idx % coatHues.count],
-                active: idx == 0,
-                cooldown: idx == 0 ? 0 : CGFloat.random(in: 4.0...10.0)
-            ))
+        // Cyclists gliding past on the street (いつもの街のみ)
+        if !isNeon {
+            let cyclistCount = width > 900 ? 2 : 1
+            let bikeHues: [CGFloat] = [0.56, 0.04, 0.38, 0.11]
+            let coatHues: [CGFloat] = [0.13, 0.55, 0.04] // マスタード黄・淡ブルー・赤系レインコート
+            for idx in 0..<cyclistCount {
+                let dir: CGFloat = idx % 2 == 0 ? 1 : -1
+                cyclists.append(TownCyclist(
+                    x: idx == 0 ? CGFloat.random(in: width * 0.15 ... width * 0.85) : (dir > 0 ? -36 : width + 36),
+                    direction: dir,
+                    baseSpeed: CGFloat.random(in: 42...56),
+                    pedalPhase: CGFloat.random(in: 0...(2 * .pi)),
+                    wheelAngle: 0,
+                    frameHue: bikeHues[idx % bikeHues.count],
+                    raincoatHue: coatHues[idx % coatHues.count],
+                    active: idx == 0,
+                    cooldown: idx == 0 ? 0 : CGFloat.random(in: 4.0...10.0)
+                ))
+            }
         }
     }
 

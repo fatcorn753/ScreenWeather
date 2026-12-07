@@ -137,6 +137,7 @@ final class WeatherCanvasView: NSView {
             umbrellaEnabled: state.umbrellaEnabled,
             glassDropsEnabled: state.glassDropsEnabled,
             townEnabled: state.townEnabled,
+            townTheme: state.townTheme,
             townTimeMode: state.townTimeMode,
             snowAccumulationEnabled: true,
             lite: effectiveLite,

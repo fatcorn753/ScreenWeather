@@ -163,6 +163,7 @@ struct WeatherSettingsSnapshot {
     var umbrellaEnabled: Bool
     var glassDropsEnabled: Bool
     var townEnabled: Bool
+    var townTheme: TownTheme = .residential
     var townTimeMode: TownTimeMode
     var snowAccumulationEnabled: Bool
     var lite: Bool = false

@@ -121,8 +121,36 @@ struct ControlPanelView: View {
             }
             .tint(.primary)
 
-            // Monochrome Time-of-Day pictogram bar (when town is enabled)
+            // Monochrome Town Theme & Time-of-Day bars (when town is enabled)
             if state.townEnabled {
+                HStack(spacing: 6) {
+                    ForEach(TownTheme.allCases) { theme in
+                        let selected = state.townTheme == theme
+                        Button {
+                            state.townTheme = theme
+                        } label: {
+                            HStack(spacing: 5) {
+                                Image(systemName: theme.symbolName)
+                                    .font(.system(size: 11, weight: selected ? .semibold : .regular))
+                                Text(theme.rawValue)
+                                    .font(.system(size: 10, weight: selected ? .semibold : .regular))
+                            }
+                            .foregroundStyle(selected ? Color.primary : Color.secondary)
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 5)
+                            .background(
+                                RoundedRectangle(cornerRadius: 6)
+                                    .fill(selected ? Color.primary.opacity(0.16) : Color.primary.opacity(0.03))
+                            )
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 6)
+                                    .strokeBorder(selected ? Color.primary.opacity(0.48) : Color.primary.opacity(0.08), lineWidth: selected ? 1.0 : 0.6)
+                            )
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+
                 HStack(spacing: 4) {
                     ForEach(TownTimeMode.allCases) { mode in
                         let selected = state.townTimeMode == mode

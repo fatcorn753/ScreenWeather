@@ -80,6 +80,11 @@ extension MiniTownEngine {
             ctx.draw(img, in: CGRect(x: 0, y: 0, width: size.width, height: 150))
         }
 
+        // 2.1. ネオン街の看板（夕方〜深夜に点灯、かすかな明滅つき・文字なし）
+        if currentTheme == .neon && !neonSigns.isEmpty {
+            drawNeonSigns(in: ctx, alpha: alpha, lighting: lighting)
+        }
+
         // 2.2. 物干し・煙・カフェ店先(ドア開閉＆窓越しのお客さん)
         for idx in buildings.indices where buildings[idx].depthLayer == 1 {
             let b = buildings[idx]
@@ -91,7 +96,7 @@ extension MiniTownEngine {
                 let isOpen: Bool = {
                     switch b.shopKind {
                     case .izakaya: return profile.izakayaOpen
-                    case .laundromat: return true
+                    case .laundromat, .hotel: return true
                     case .cafe, .bookstore: return profile.cafeOpen
                     }
                 }()
@@ -395,6 +400,28 @@ extension MiniTownEngine {
         // Cabin window glow
         ctx.setFillColor(NSColor(calibratedRed: 0.85, green: 0.92, blue: 1.0, alpha: 0.35 * alpha).cgColor)
         ctx.fill(CGRect(x: cabinX + 2.0, y: baseY + h * 0.56, width: cabinW - 4.0, height: h * 0.3))
+
+        // タクシーの行灯（屋根の上の小さな光るサイン）
+        if car.isTaxi {
+            let lanternX = cabinX + cabinW * 0.5
+            let lanternY = baseY + h * 0.96
+            let glow = max(0.35, lighting.headlightAlpha)
+            if glow > 0.2, let lGrad = CGGradient(
+                colorsSpace: CGColorSpaceCreateDeviceRGB(),
+                colors: [
+                    NSColor(calibratedRed: 1.0, green: 0.88, blue: 0.42, alpha: 0.42 * glow * alpha).cgColor,
+                    NSColor(calibratedRed: 1.0, green: 0.84, blue: 0.32, alpha: 0).cgColor
+                ] as CFArray,
+                locations: [0, 1]
+            ) {
+                let c = CGPoint(x: lanternX, y: lanternY + 1.0)
+                ctx.drawRadialGradient(lGrad, startCenter: c, startRadius: 0.5, endCenter: c, endRadius: 7.5, options: [])
+            }
+            let lanternRect = CGRect(x: lanternX - 2.1, y: lanternY, width: 4.2, height: 2.1)
+            ctx.setFillColor(NSColor(calibratedRed: 1.0, green: 0.92, blue: 0.52, alpha: (0.55 + 0.42 * glow) * alpha).cgColor)
+            ctx.addPath(CGPath(roundedRect: lanternRect, cornerWidth: 0.8, cornerHeight: 0.8, transform: nil))
+            ctx.fillPath()
+        }
 
         // Wheels
         ctx.setFillColor(NSColor(calibratedWhite: 0.08, alpha: alpha).cgColor)
@@ -1395,6 +1422,10 @@ extension MiniTownEngine {
             drawLaundromatFront(b, inShopCount: inShopCount, weather: weather, shopLeft: shopLeft, shopW: shopW, in: ctx, alpha: alpha, lighting: lighting)
             return
         }
+        if b.shopKind == .hotel {
+            drawHotelFront(b, shopLeft: shopLeft, shopW: shopW, in: ctx, alpha: alpha, lighting: lighting)
+            return
+        }
 
         let cafeOpen = isOpen
 
@@ -2075,6 +2106,197 @@ extension MiniTownEngine {
         ctx.restoreGState()
     }
 
+    /// ネオン街のホテル入口（ピンク/パープルのネオンアーチ・小さなハートネオン・出入り時に漏れる光）
+    private func drawHotelFront(
+        _ b: TownBuilding,
+        shopLeft: CGFloat,
+        shopW: CGFloat,
+        in ctx: CGContext,
+        alpha: CGFloat,
+        lighting: TownLighting
+    ) {
+        let doorCenterX = b.x + b.shopDoorOffset
+        let doorW: CGFloat = 11.2
+        let doorH: CGFloat = 13.8
+        let neonStrength = max(0, min(1, (lighting.lampGlowAlpha - 0.15) / 0.65))
+        let neonHue = b.shopAwningHue
+
+        ctx.saveGState()
+        ctx.setLineCap(.round)
+        ctx.setLineJoin(.round)
+
+        // 入口まわりのやわらかなネオン光暈（夜〜深夜にふわっと灯る）
+        if neonStrength > 0.04, let grad = CGGradient(
+            colorsSpace: CGColorSpaceCreateDeviceRGB(),
+            colors: [
+                NSColor(calibratedHue: neonHue, saturation: 0.85, brightness: 1.0, alpha: 0.30 * neonStrength * alpha).cgColor,
+                NSColor(calibratedHue: neonHue, saturation: 0.80, brightness: 0.95, alpha: 0.08 * neonStrength * alpha).cgColor,
+                NSColor(calibratedHue: neonHue, saturation: 0.80, brightness: 0.95, alpha: 0.0).cgColor
+            ] as CFArray,
+            locations: [0.0, 0.45, 1.0]
+        ) {
+            let glowC = CGPoint(x: doorCenterX, y: 11.0)
+            ctx.drawRadialGradient(grad, startCenter: glowC, startRadius: 2.0, endCenter: glowC, endRadius: 24.0, options: [])
+        }
+
+        // 少し奥まったエントランス枠
+        let frameRect = CGRect(x: doorCenterX - doorW * 0.5 - 2.0, y: 0.5, width: doorW + 4.0, height: doorH + 2.5)
+        ctx.setFillColor(NSColor(calibratedRed: 0.12, green: 0.10, blue: 0.16, alpha: alpha * 0.94).cgColor)
+        ctx.addPath(CGPath(roundedRect: frameRect, cornerWidth: 3.5, cornerHeight: 3.5, transform: nil))
+        ctx.fillPath()
+
+        // 入口ドア（カップルが出入りするとき温かなローズピンクの光が漏れる）
+        let doorRect = CGRect(x: doorCenterX - doorW * 0.5, y: 0.5, width: doorW, height: doorH)
+        let interiorAlpha = (0.28 + 0.42 * neonStrength + 0.25 * b.shopDoorOpen) * alpha
+        ctx.setFillColor(NSColor(calibratedHue: neonHue, saturation: 0.55, brightness: 0.42 + 0.45 * b.shopDoorOpen, alpha: interiorAlpha).cgColor)
+        ctx.addPath(CGPath(roundedRect: doorRect, cornerWidth: 2.6, cornerHeight: 2.6, transform: nil))
+        ctx.fillPath()
+
+        // のれん風の控えめなパーテーションライン（ドアが閉まっているとき）
+        if b.shopDoorOpen < 0.7 {
+            ctx.setStrokeColor(NSColor(calibratedWhite: 0.16, alpha: alpha * 0.7 * (1 - b.shopDoorOpen)).cgColor)
+            ctx.setLineWidth(0.75)
+            ctx.beginPath()
+            ctx.move(to: CGPoint(x: doorCenterX, y: 1.0))
+            ctx.addLine(to: CGPoint(x: doorCenterX, y: doorH))
+            ctx.strokePath()
+        }
+
+        // エントランス上のネオンアーチ
+        let archR = doorW * 0.5 + 2.4
+        let archCenter = CGPoint(x: doorCenterX, y: doorH - 2.0)
+        if neonStrength > 0.04 {
+            // 外側ネオンチューブ
+            ctx.setStrokeColor(NSColor(calibratedHue: neonHue, saturation: 0.88, brightness: 1.0, alpha: 0.88 * neonStrength * alpha).cgColor)
+            ctx.setLineWidth(1.9)
+            ctx.beginPath()
+            ctx.addArc(center: archCenter, radius: archR, startAngle: 0, endAngle: .pi, clockwise: false)
+            ctx.strokePath()
+
+            // 内側ホワイト芯
+            ctx.setStrokeColor(NSColor(calibratedWhite: 1.0, alpha: 0.65 * neonStrength * alpha).cgColor)
+            ctx.setLineWidth(0.7)
+            ctx.beginPath()
+            ctx.addArc(center: archCenter, radius: archR, startAngle: 0, endAngle: .pi, clockwise: false)
+            ctx.strokePath()
+        } else {
+            ctx.setStrokeColor(NSColor(calibratedWhite: 0.32, alpha: alpha * 0.6).cgColor)
+            ctx.setLineWidth(1.1)
+            ctx.beginPath()
+            ctx.addArc(center: archCenter, radius: archR, startAngle: 0, endAngle: .pi, clockwise: false)
+            ctx.strokePath()
+        }
+
+        // 両脇の小さなウォールライト
+        for side in [CGFloat(-1), CGFloat(1)] {
+            let sx = doorCenterX + side * (doorW * 0.5 + 4.4)
+            let sy: CGFloat = 9.5
+            ctx.setFillColor(NSColor(
+                calibratedHue: neonHue,
+                saturation: neonStrength > 0.1 ? 0.65 : 0.15,
+                brightness: neonStrength > 0.1 ? 1.0 : 0.45,
+                alpha: (0.45 + 0.50 * neonStrength) * alpha
+            ).cgColor)
+            ctx.fillEllipse(in: CGRect(x: sx - 1.1, y: sy - 1.1, width: 2.2, height: 2.2))
+        }
+
+        ctx.restoreGState()
+    }
+
+    /// ネオン街の看板（文字なし・縦型ネオン看板 & ハート型ネオン、夕方〜深夜に点灯＋かすかな明滅）
+    private func drawNeonSigns(in ctx: CGContext, alpha: CGFloat, lighting: TownLighting) {
+        let neonIntensity = max(0, min(1, (lighting.lampGlowAlpha - 0.18) / 0.62))
+        ctx.saveGState()
+        ctx.setLineCap(.round)
+        ctx.setLineJoin(.round)
+
+        for sign in neonSigns {
+            // ときどき一瞬だけかすかに明滅するネオン管のゆらぎ
+            let flickerWave = sin(clock * 16.0 + sign.flickerSeed * 9.0) * sin(clock * 2.9 + sign.flickerSeed)
+            let flicker: CGFloat = flickerWave > 0.91 ? 0.52 : 1.0
+            let glow = neonIntensity * flicker
+
+            if glow > 0.04, let grad = CGGradient(
+                colorsSpace: CGColorSpaceCreateDeviceRGB(),
+                colors: [
+                    NSColor(calibratedHue: sign.hue, saturation: 0.90, brightness: 1.0, alpha: 0.24 * glow * alpha).cgColor,
+                    NSColor(calibratedHue: sign.hue, saturation: 0.85, brightness: 1.0, alpha: 0.0).cgColor
+                ] as CFArray,
+                locations: [0.0, 1.0]
+            ) {
+                let c = CGPoint(x: sign.x, y: sign.y)
+                let radius = max(sign.width, sign.height) * 0.95 + 6.0
+                ctx.drawRadialGradient(grad, startCenter: c, startRadius: 1.0, endCenter: c, endRadius: radius, options: [])
+            }
+
+            switch sign.kind {
+            case .verticalBar:
+                let rect = CGRect(x: sign.x - sign.width * 0.5, y: sign.y - sign.height * 0.5, width: sign.width, height: sign.height)
+                // 看板のダークベース
+                ctx.setFillColor(NSColor(calibratedRed: 0.10, green: 0.10, blue: 0.15, alpha: alpha * 0.88).cgColor)
+                ctx.addPath(CGPath(roundedRect: rect, cornerWidth: 1.4, cornerHeight: 1.4, transform: nil))
+                ctx.fillPath()
+
+                if glow > 0.04 {
+                    // ネオン外枠
+                    ctx.setStrokeColor(NSColor(calibratedHue: sign.hue, saturation: 0.90, brightness: 1.0, alpha: 0.92 * glow * alpha).cgColor)
+                    ctx.setLineWidth(1.3)
+                    ctx.addPath(CGPath(roundedRect: rect, cornerWidth: 1.4, cornerHeight: 1.4, transform: nil))
+                    ctx.strokePath()
+
+                    // 文字の代わりに抽象的な横ネオンバーを2〜3本
+                    let barCount = sign.height >= 20 ? 3 : 2
+                    ctx.setStrokeColor(NSColor(calibratedWhite: 1.0, alpha: 0.72 * glow * alpha).cgColor)
+                    ctx.setLineWidth(0.95)
+                    for k in 0..<barCount {
+                        let t = (CGFloat(k) + 1.0) / CGFloat(barCount + 1)
+                        let by = rect.minY + rect.height * t
+                        ctx.beginPath()
+                        ctx.move(to: CGPoint(x: rect.minX + 1.8, y: by))
+                        ctx.addLine(to: CGPoint(x: rect.maxX - 1.8, y: by))
+                        ctx.strokePath()
+                    }
+                } else {
+                    ctx.setStrokeColor(NSColor(calibratedWhite: 0.34, alpha: alpha * 0.55).cgColor)
+                    ctx.setLineWidth(0.75)
+                    ctx.addPath(CGPath(roundedRect: rect, cornerWidth: 1.4, cornerHeight: 1.4, transform: nil))
+                    ctx.strokePath()
+                }
+
+            case .heart:
+                let s = sign.width * 0.42
+                ctx.saveGState()
+                ctx.translateBy(x: sign.x, y: sign.y)
+                let path = CGMutablePath()
+                path.move(to: CGPoint(x: 0, y: -s * 0.75))
+                path.addCurve(to: CGPoint(x: -s, y: s * 0.25), control1: CGPoint(x: -s * 0.65, y: -s * 0.22), control2: CGPoint(x: -s, y: -s * 0.12))
+                path.addArc(center: CGPoint(x: -s * 0.5, y: s * 0.25), radius: s * 0.5, startAngle: .pi, endAngle: 0, clockwise: true)
+                path.addArc(center: CGPoint(x: s * 0.5, y: s * 0.25), radius: s * 0.5, startAngle: .pi, endAngle: 0, clockwise: true)
+                path.addCurve(to: CGPoint(x: 0, y: -s * 0.75), control1: CGPoint(x: s, y: -s * 0.12), control2: CGPoint(x: s * 0.65, y: -s * 0.22))
+                path.closeSubpath()
+
+                if glow > 0.04 {
+                    ctx.addPath(path)
+                    ctx.setStrokeColor(NSColor(calibratedHue: sign.hue, saturation: 0.90, brightness: 1.0, alpha: 0.94 * glow * alpha).cgColor)
+                    ctx.setLineWidth(1.8)
+                    ctx.strokePath()
+
+                    ctx.addPath(path)
+                    ctx.setStrokeColor(NSColor(calibratedWhite: 1.0, alpha: 0.72 * glow * alpha).cgColor)
+                    ctx.setLineWidth(0.7)
+                    ctx.strokePath()
+                } else {
+                    ctx.addPath(path)
+                    ctx.setStrokeColor(NSColor(calibratedWhite: 0.36, alpha: alpha * 0.55).cgColor)
+                    ctx.setLineWidth(1.0)
+                    ctx.strokePath()
+                }
+                ctx.restoreGState()
+            }
+        }
+        ctx.restoreGState()
+    }
+
     private func drawCyclist(
         _ c: TownCyclist,
         groundY: CGFloat,
@@ -2409,8 +2631,22 @@ extension MiniTownEngine {
             ctx.setFillColor(NSColor(calibratedRed: 0.48, green: 0.64, blue: 0.84, alpha: 0.26 * a).cgColor)
             ctx.fillEllipse(in: rect)
 
-            // 街灯やカフェの温かい光が水面にうっすら映る
-            if p.hasWarmReflection && lighting.lampGlowAlpha > 0.2 {
+            // 街灯・カフェの温かい光、またはネオン街のカラフルなネオン反射が水面に映る
+            if let neonHue = p.neonHue, lighting.lampGlowAlpha > 0.2 {
+                let refW = w * 0.58
+                ctx.setFillColor(NSColor(
+                    calibratedHue: neonHue,
+                    saturation: 0.88,
+                    brightness: 1.0,
+                    alpha: 0.34 * lighting.lampGlowAlpha * a
+                ).cgColor)
+                ctx.fillEllipse(in: CGRect(x: p.x - refW * 0.5, y: 0.7, width: refW, height: 2.0))
+
+                // 中心にわずかな白いネオン芯のきらめき
+                let coreW = refW * 0.42
+                ctx.setFillColor(NSColor(calibratedWhite: 1.0, alpha: 0.20 * lighting.lampGlowAlpha * a).cgColor)
+                ctx.fillEllipse(in: CGRect(x: p.x - coreW * 0.5, y: 1.1, width: coreW, height: 1.1))
+            } else if p.hasWarmReflection && lighting.lampGlowAlpha > 0.2 {
                 let refW = w * 0.45
                 ctx.setFillColor(NSColor(
                     calibratedRed: 1.0,
