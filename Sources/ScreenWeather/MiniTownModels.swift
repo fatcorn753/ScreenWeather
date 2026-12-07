@@ -282,3 +282,28 @@ struct TownChaseEvent {
     var speed: CGFloat = 78
     var runPhase: CGFloat = 0
 }
+
+/// ネオン街のキャッチ（呼び込み）の状態
+enum ToutState {
+    case idle
+    case pitching
+    case rejected
+    case guiding
+    case returning
+}
+
+/// ネオン街のキャッチ（夕方〜深夜に出没、通りすがりに並走して声かけ＆たまにスルーされる）
+struct TownTout {
+    let id = UUID()
+    let homeX: CGFloat
+    let shopBuildingIndex: Int?
+    var x: CGFloat
+    var direction: CGFloat = 1
+    var walkPhase: CGFloat = 0
+    var idlePhase: CGFloat = CGFloat.random(in: 0...(2 * .pi))
+    var state: ToutState = .idle
+    var targetID: UUID? = nil
+    var stateTimer: CGFloat = 0
+    var cooldown: CGFloat = 5.0
+    var fade: CGFloat = 0
+}

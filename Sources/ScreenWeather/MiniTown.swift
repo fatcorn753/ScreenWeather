@@ -18,6 +18,7 @@ final class MiniTownEngine {
     private(set) var puddles: [TownPuddle] = []
     private(set) var ripples: [PuddleRipple] = []
     private(set) var neonSigns: [TownNeonSign] = []
+    private(set) var touts: [TownTout] = []
     private(set) var currentTheme: TownTheme = .residential
     private(set) var stalker = TownStalkerEvent()
     private(set) var chase = TownChaseEvent()
@@ -616,6 +617,9 @@ final class MiniTownEngine {
 
         // 3.49. レア事件イベント（尾行者 & 怪盗vsおまわりさん）
         updateMysteryEvents(dt: dt, settings: settings)
+
+        // 3.50. ネオン街のキャッチ（呼び込み）
+        updateTouts(dt: dt, settings: settings)
 
         // 3.5. Update snowmen melting & cooldown
         if isSnowing {
@@ -1305,6 +1309,145 @@ final class MiniTownEngine {
         }
     }
 
+    private func updateTouts(dt: CGFloat, settings: WeatherSettingsSnapshot) {
+        guard currentTheme == .neon, !touts.isEmpty else { return }
+        let resolved = resolvedMode(settings.townTimeMode)
+        let activeHours = (resolved == .evening || resolved == .night || resolved == .lateNight)
+
+        for i in 0..<touts.count {
+            var t = touts[i]
+            t.idlePhase += dt * 1.6
+            t.cooldown = max(0, t.cooldown - dt)
+
+            if activeHours {
+                t.fade = min(1, t.fade + dt * 1.4)
+            } else {
+                t.fade = max(0, t.fade - dt * 1.4)
+                t.state = .idle
+                t.targetID = nil
+                touts[i] = t
+                continue
+            }
+
+            switch t.state {
+            case .idle:
+                // 持ち場できょろきょろ左右を見渡す
+                t.direction = sin(t.idlePhase * 0.55) >= 0 ? 1 : -1
+                if t.cooldown <= 0 && t.fade > 0.85 {
+                    if let target = people.first(where: { p in
+                        !p.isOffDuty && !p.isCouple && !p.hasDog && !p.isRiding && !p.isInShop
+                            && !p.isEnteringShop && !p.isExitingShop && p.chatPartnerID == nil
+                            && p.stopIndex == nil && p.startledTimer <= 0 && p.phoneTimer <= 0
+                            && p.fade > 0.9 && abs(p.x - t.x) < 22
+                            && !touts.contains(where: { $0.targetID == p.id })
+                    }) {
+                        t.state = .pitching
+                        t.targetID = target.id
+                        t.stateTimer = CGFloat.random(in: 2.2...3.4)
+                        t.direction = target.x >= t.x ? 1 : -1
+                    }
+                }
+
+            case .pitching:
+                t.stateTimer -= dt
+                if let tid = t.targetID,
+                   let pIdx = people.firstIndex(where: { $0.id == tid }),
+                   !people[pIdx].isOffDuty, !people[pIdx].isInShop, !people[pIdx].isEnteringShop,
+                   abs(people[pIdx].x - t.homeX) < 115 {
+                    let target = people[pIdx]
+                    let desiredX = target.x - target.direction * 7.8
+                    let dx = desiredX - t.x
+                    if abs(dx) > 1.2 {
+                        let stepDir: CGFloat = dx >= 0 ? 1 : -1
+                        let speed = min(44, max(18, abs(dx) * 3.0))
+                        t.x += stepDir * speed * dt
+                        t.walkPhase += dt * (speed * 0.28)
+                    }
+                    t.direction = target.x >= t.x ? 1 : -1
+
+                    if t.stateTimer <= 0 {
+                        // 約25%で交渉成立（近くの酒場へ案内）、約75%は早足でスルーされる！
+                        let canGuide: Bool = {
+                            guard let bIdx = t.shopBuildingIndex, buildings.indices.contains(bIdx),
+                                  buildings[bIdx].hasShop, buildings[bIdx].shopKind == .izakaya else { return false }
+                            return people.filter({ $0.shopBuildingIndex == bIdx }).count < 2
+                        }()
+                        if canGuide && CGFloat.random(in: 0...1) < 0.28 {
+                            t.state = .guiding
+                            t.stateTimer = 6.0
+                        } else {
+                            // スルーされて通行人がちょっと早足で去っていく
+                            people[pIdx].startledTimer = CGFloat.random(in: 1.4...2.0)
+                            t.state = .rejected
+                            t.targetID = nil
+                            t.stateTimer = CGFloat.random(in: 1.2...1.8)
+                        }
+                    }
+                } else {
+                    t.state = .rejected
+                    t.targetID = nil
+                    t.stateTimer = 1.0
+                }
+
+            case .guiding:
+                t.stateTimer -= dt
+                if let bIdx = t.shopBuildingIndex, buildings.indices.contains(bIdx),
+                   let tid = t.targetID, let pIdx = people.firstIndex(where: { $0.id == tid }),
+                   !people[pIdx].isOffDuty, !people[pIdx].isInShop, t.stateTimer > 0 {
+                    let doorX = buildings[bIdx].x + buildings[bIdx].shopDoorOffset
+                    let dx = doorX - t.x
+                    if abs(dx) > 3.5 {
+                        let moveDir: CGFloat = dx >= 0 ? 1 : -1
+                        t.direction = moveDir
+                        t.x += moveDir * 24 * dt
+                        t.walkPhase += dt * 6.5
+                        // 通行人も一緒にお店のドアへ向かう
+                        let pdx = (doorX - moveDir * 6.0) - people[pIdx].x
+                        if abs(pdx) > 1.5 {
+                            people[pIdx].direction = pdx >= 0 ? 1 : -1
+                            people[pIdx].x += people[pIdx].direction * 24 * dt
+                            people[pIdx].walkPhase += dt * 6.5
+                        }
+                    } else {
+                        // お店へご案内完了！
+                        people[pIdx].shopBuildingIndex = bIdx
+                        people[pIdx].isEnteringShop = true
+                        people[pIdx].x = doorX
+                        t.targetID = nil
+                        t.state = .returning
+                        t.cooldown = CGFloat.random(in: 10.0...16.0)
+                    }
+                } else {
+                    t.targetID = nil
+                    t.state = .returning
+                    t.cooldown = CGFloat.random(in: 7.0...12.0)
+                }
+
+            case .rejected:
+                // スルーされて一瞬立ち止まり、肩を落として持ち場へ戻る
+                t.stateTimer -= dt
+                if t.stateTimer <= 0 {
+                    t.state = .returning
+                    t.cooldown = CGFloat.random(in: 7.0...13.0)
+                }
+
+            case .returning:
+                let dx = t.homeX - t.x
+                if abs(dx) > 1.5 {
+                    let moveDir: CGFloat = dx >= 0 ? 1 : -1
+                    t.direction = moveDir
+                    t.x += moveDir * 19 * dt
+                    t.walkPhase += dt * 5.2
+                } else {
+                    t.x = t.homeX
+                    t.state = .idle
+                }
+            }
+
+            touts[i] = t
+        }
+    }
+
     // MARK: - Procedural Town Generation
 
     private func generateTown(width: CGFloat) {
@@ -1323,6 +1466,7 @@ final class MiniTownEngine {
         puddles.removeAll()
         ripples.removeAll()
         neonSigns.removeAll()
+        touts.removeAll()
         tram = TownTram(x: -120, direction: 1, speed: 52, length: 68, height: 18, active: false, cooldown: 5.0)
         let isNeon = (currentTheme == .neon)
 
@@ -1585,6 +1729,19 @@ final class MiniTownEngine {
                 person.baseSpeed = CGFloat.random(in: 17...23)
             }
             people.append(person)
+        }
+
+        // ネオン街のキャッチ（1〜2人、酒場の近くや繁華街の歩道に配置）
+        if isNeon {
+            let izakayaIdx = buildings.indices.first(where: { buildings[$0].hasShop && buildings[$0].shopKind == .izakaya })
+            if let bIdx = izakayaIdx {
+                let tx = max(55, min(width - 55, buildings[bIdx].x + buildings[bIdx].shopDoorOffset - 18))
+                touts.append(TownTout(homeX: tx, shopBuildingIndex: bIdx, x: tx))
+            }
+            if width > 780 {
+                let altX = (touts.first?.homeX ?? width * 0.5) > width * 0.5 ? width * 0.28 : width * 0.72
+                touts.append(TownTout(homeX: altX, shopBuildingIndex: izakayaIdx, x: altX, cooldown: 9.0))
+            }
         }
 
         // Miniature cars along the bottom road (ネオン街は行灯付きのタクシーが中心)

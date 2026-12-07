@@ -161,7 +161,13 @@ extension MiniTownEngine {
             }
         }
 
-        // 7.5. レア事件イベント（尾行者 & 怪盗vsおまわりさん）
+        // 7.5. ネオン街のキャッチ（呼び込み）
+        for tout in touts where tout.fade > 0.02 {
+            let gy = min(14, groundSnowHeight(tout.x) * 0.65)
+            drawTout(tout, groundY: gy, in: ctx, alpha: alpha * tout.fade, daylightRim: daylightRim)
+        }
+
+        // 7.6. レア事件イベント（尾行者 & 怪盗vsおまわりさん）
         if stalker.active && stalker.fade > 0.02 {
             let gy = min(14, groundSnowHeight(stalker.x) * 0.65)
             drawStalker(stalker, groundY: gy, in: ctx, alpha: alpha * stalker.fade, daylightRim: daylightRim)
@@ -2827,6 +2833,102 @@ extension MiniTownEngine {
             ctx.setLineWidth(0.65)
             ctx.strokeEllipse(in: CGRect(x: r.x - rx, y: 1.7 - ry, width: rx * 2, height: ry * 2))
         }
+        ctx.restoreGState()
+    }
+
+    // MARK: - ネオン街のキャッチ（呼び込み）
+
+    private func drawTout(_ t: TownTout, groundY: CGFloat, in ctx: CGContext, alpha: CGFloat, daylightRim: CGFloat) {
+        let baseX = t.x
+        let baseY = groundY
+        let h: CGFloat = 16.8
+        let moving = (t.state == .pitching || t.state == .guiding || t.state == .returning)
+        let stride = moving ? sin(t.walkPhase) * 2.8 : 0
+        let bob = moving ? abs(cos(t.walkPhase)) * 0.9 : 0
+
+        // 声かけ中はペコペコ軽くお辞儀、スルーされた直後はちょっとしょんぼりうつむく
+        let bow: CGFloat = {
+            switch t.state {
+            case .pitching: return 0.7 + max(0, sin(clock * 6.5)) * 1.1
+            case .rejected: return 0.9
+            default: return 0
+            }
+        }()
+        let leanX = t.direction * bow
+
+        let hipY = baseY + h * 0.40 + bob
+        let shoulderY = baseY + h * 0.76 + bob - bow * 0.35
+        let headY = baseY + h * 0.90 + bob - bow * 0.65
+
+        ctx.saveGState()
+        ctx.setLineCap(.round)
+        ctx.setLineJoin(.round)
+
+        // スーツの脚
+        ctx.setStrokeColor(NSColor(calibratedRed: 0.22, green: 0.24, blue: 0.34, alpha: alpha * 0.96).cgColor)
+        ctx.setLineWidth(1.5)
+        ctx.beginPath()
+        ctx.move(to: CGPoint(x: baseX, y: hipY))
+        ctx.addLine(to: CGPoint(x: baseX - stride, y: baseY))
+        ctx.move(to: CGPoint(x: baseX, y: hipY))
+        ctx.addLine(to: CGPoint(x: baseX + stride, y: baseY))
+        ctx.strokePath()
+
+        // 細身のスーツジャケット胴体
+        let suit = CGMutablePath()
+        suit.move(to: CGPoint(x: baseX + leanX - 2.4, y: shoulderY))
+        suit.addLine(to: CGPoint(x: baseX + leanX + 2.4, y: shoulderY))
+        suit.addLine(to: CGPoint(x: baseX + 2.6, y: hipY - 0.6))
+        suit.addLine(to: CGPoint(x: baseX - 2.6, y: hipY - 0.6))
+        suit.closeSubpath()
+        ctx.setFillColor(NSColor(calibratedRed: 0.20, green: 0.23, blue: 0.34, alpha: alpha * 0.96).cgColor)
+        ctx.addPath(suit)
+        ctx.fillPath()
+
+        // 胸元の白いワイシャツ Vネック
+        let shirt = CGMutablePath()
+        shirt.move(to: CGPoint(x: baseX + leanX - 0.9 + t.direction * 0.4, y: shoulderY))
+        shirt.addLine(to: CGPoint(x: baseX + leanX + 0.9 + t.direction * 0.4, y: shoulderY))
+        shirt.addLine(to: CGPoint(x: baseX + leanX + t.direction * 0.5, y: shoulderY - 2.4))
+        shirt.closeSubpath()
+        ctx.setFillColor(NSColor(calibratedWhite: 0.92, alpha: alpha * 0.9).cgColor)
+        ctx.addPath(shirt)
+        ctx.fillPath()
+
+        // 頭
+        let hr: CGFloat = 2.35
+        let headRect = CGRect(x: baseX + leanX - hr, y: headY - hr, width: hr * 2, height: hr * 2)
+        ctx.setFillColor(NSColor(calibratedRed: 0.24, green: 0.27, blue: 0.36, alpha: alpha * 0.96).cgColor)
+        ctx.fillEllipse(in: headRect)
+
+        // 輪郭リム（夜でもくっきり）
+        let rim = NSColor(calibratedRed: 0.86, green: 0.91, blue: 0.98, alpha: alpha * 0.44 * max(0.5, daylightRim)).cgColor
+        ctx.setStrokeColor(rim)
+        ctx.setLineWidth(0.65)
+        ctx.addPath(suit)
+        ctx.strokePath()
+        ctx.strokeEllipse(in: headRect)
+
+        // 手に持った小さなメニューボード（声かけ中は前に差し出す）
+        let wave = (t.state == .pitching || t.state == .guiding) ? sin(clock * 7.5) * 0.7 : 0
+        let boardX = baseX + leanX + t.direction * ((t.state == .pitching || t.state == .guiding) ? 4.0 : 2.8)
+        let boardY = shoulderY - 2.0 + wave
+
+        ctx.setStrokeColor(NSColor(calibratedRed: 0.22, green: 0.25, blue: 0.36, alpha: alpha * 0.95).cgColor)
+        ctx.setLineWidth(1.1)
+        ctx.beginPath()
+        ctx.move(to: CGPoint(x: baseX + leanX + t.direction * 1.2, y: shoulderY - 0.8))
+        ctx.addLine(to: CGPoint(x: boardX, y: boardY))
+        ctx.strokePath()
+
+        // 小さな白いメニュー板
+        ctx.saveGState()
+        ctx.translateBy(x: boardX, y: boardY)
+        ctx.rotate(by: -t.direction * 0.25)
+        ctx.setFillColor(NSColor(calibratedRed: 0.92, green: 0.94, blue: 0.98, alpha: alpha * 0.90).cgColor)
+        ctx.fill(CGRect(x: -1.1, y: -1.5, width: 2.2, height: 3.0))
+        ctx.restoreGState()
+
         ctx.restoreGState()
     }
 
