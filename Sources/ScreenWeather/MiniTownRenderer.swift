@@ -88,8 +88,14 @@ extension MiniTownEngine {
             }
             if b.hasShop {
                 let inShopCount = people.filter { $0.isInShop && $0.shopBuildingIndex == idx }.count
-                let isOpen = b.shopKind == .izakaya ? profile.izakayaOpen : profile.cafeOpen
-                drawShopfront(b, inShopCount: inShopCount, isOpen: isOpen, in: ctx, alpha: alpha * 0.92, lighting: lighting)
+                let isOpen: Bool = {
+                    switch b.shopKind {
+                    case .izakaya: return profile.izakayaOpen
+                    case .laundromat: return true
+                    case .cafe, .bookstore: return profile.cafeOpen
+                    }
+                }()
+                drawShopfront(b, inShopCount: inShopCount, isOpen: isOpen, weather: weather, in: ctx, alpha: alpha * 0.92, lighting: lighting)
             }
         }
         drawSmoke(in: ctx, alpha: alpha)
@@ -1355,7 +1361,7 @@ extension MiniTownEngine {
         ctx.restoreGState()
     }
 
-    private func drawShopfront(_ b: TownBuilding, inShopCount: Int, isOpen: Bool, in ctx: CGContext, alpha: CGFloat, lighting: TownLighting) {
+    private func drawShopfront(_ b: TownBuilding, inShopCount: Int, isOpen: Bool, weather: WeatherType, in ctx: CGContext, alpha: CGFloat, lighting: TownLighting) {
         let shopLeft = b.x + 4
         let shopRight = b.x + b.width - 4
         let shopW = shopRight - shopLeft
@@ -1363,6 +1369,10 @@ extension MiniTownEngine {
 
         if b.shopKind == .izakaya {
             drawIzakayaFront(b, inShopCount: inShopCount, isOpen: isOpen, shopLeft: shopLeft, shopW: shopW, in: ctx, alpha: alpha, lighting: lighting)
+            return
+        }
+        if b.shopKind == .laundromat {
+            drawLaundromatFront(b, inShopCount: inShopCount, weather: weather, shopLeft: shopLeft, shopW: shopW, in: ctx, alpha: alpha, lighting: lighting)
             return
         }
 
@@ -1879,6 +1889,168 @@ extension MiniTownEngine {
         ctx.setFillColor(NSColor(calibratedWhite: 0.10, alpha: alpha * 0.92).cgColor)
         ctx.fill(CGRect(x: lanternCenter.x - 1.1, y: lanternCenter.y + 2.1, width: 2.2, height: 0.8))
         ctx.fill(CGRect(x: lanternCenter.x - 1.1, y: lanternCenter.y - 2.9, width: 2.2, height: 0.8))
+
+        ctx.restoreGState()
+    }
+
+    /// 24時間コインランドリー（淡い青白い蛍光灯・くるくる回るドラム式洗濯機・待ち客）
+    private func drawLaundromatFront(
+        _ b: TownBuilding,
+        inShopCount: Int,
+        weather: WeatherType,
+        shopLeft: CGFloat,
+        shopW: CGFloat,
+        in ctx: CGContext,
+        alpha: CGFloat,
+        lighting: TownLighting
+    ) {
+        let doorCenterX = b.x + b.shopDoorOffset
+        let doorW: CGFloat = 7.0
+        let doorH: CGFloat = 13.5
+        let winLeft = shopLeft + 0.8
+        let winW = max(18, (doorCenterX - doorW * 0.5) - winLeft - 2.4)
+        let winH: CGFloat = 12.2
+        let winY: CGFloat = 2.0
+        let winRect = CGRect(x: winLeft, y: winY, width: winW, height: winH)
+
+        ctx.saveGState()
+        ctx.setLineCap(.round)
+        ctx.setLineJoin(.round)
+
+        // 24時間灯る涼しげな青白い蛍光灯の光（夜や深夜に歩道へうっすら漏れる）
+        let glowStrength = max(0.42, lighting.lampGlowAlpha)
+        if let grad = CGGradient(
+            colorsSpace: CGColorSpaceCreateDeviceRGB(),
+            colors: [
+                NSColor(calibratedRed: 0.72, green: 0.90, blue: 1.0, alpha: 0.25 * glowStrength * alpha).cgColor,
+                NSColor(calibratedRed: 0.68, green: 0.86, blue: 1.0, alpha: 0).cgColor
+            ] as CFArray,
+            locations: [0, 1]
+        ) {
+            let glowC = CGPoint(x: winLeft + winW * 0.5, y: winY + winH * 0.5)
+            ctx.drawRadialGradient(grad, startCenter: glowC, startRadius: 2, endCenter: glowC, endRadius: winW * 0.95, options: [])
+        }
+
+        // クールホワイトの室内背景
+        ctx.setFillColor(NSColor(calibratedRed: 0.84, green: 0.94, blue: 1.0, alpha: (0.48 + 0.44 * glowStrength) * alpha).cgColor)
+        ctx.fill(winRect)
+
+        // 窓の中をクリップしてドラム式洗濯機＋待ち客を描画
+        ctx.saveGState()
+        ctx.clip(to: winRect)
+
+        // 天井の白い蛍光灯バー
+        ctx.setFillColor(NSColor(calibratedWhite: 1.0, alpha: 0.92 * alpha).cgColor)
+        ctx.fill(CGRect(x: winLeft + 3.0, y: winY + winH - 1.4, width: winW - 6.0, height: 0.9))
+
+        // ドラム式洗濯機（3〜4台）
+        let machineW: CGFloat = 5.6
+        let machineH: CGFloat = 7.4
+        let gap: CGFloat = 1.1
+        let machineCount = max(2, min(4, Int((winW - 2.0) / (machineW + gap))))
+        let totalMW = CGFloat(machineCount) * machineW + CGFloat(machineCount - 1) * gap
+        let startX = winLeft + (winW - totalMW) * 0.5
+        let isWetWeather = weather.isRainy || weather.isSnowy
+        let clothHues: [CGFloat] = [0.04, 0.58, 0.14, 0.86]
+
+        for m in 0..<machineCount {
+            let mx = startX + CGFloat(m) * (machineW + gap)
+            let my = winY + 0.6
+
+            // 白い洗濯機本体
+            ctx.setFillColor(NSColor(calibratedRed: 0.94, green: 0.96, blue: 0.98, alpha: alpha * 0.95).cgColor)
+            ctx.fill(CGRect(x: mx, y: my, width: machineW, height: machineH))
+            ctx.setStrokeColor(NSColor(calibratedRed: 0.55, green: 0.66, blue: 0.76, alpha: alpha * 0.75).cgColor)
+            ctx.setLineWidth(0.55)
+            ctx.stroke(CGRect(x: mx, y: my, width: machineW, height: machineH))
+
+            // 運転中かどうか（雨・雪の日はフル稼働、晴れは1〜2台が回る）
+            let spinning = isWetWeather || (m % 2 == 0) || (inShopCount > 0 && m == 1)
+
+            // 小さな運転LEDドット
+            let ledColor = spinning
+                ? NSColor(calibratedRed: 0.22, green: 0.85, blue: 0.52, alpha: alpha * 0.95)
+                : NSColor(calibratedWhite: 0.62, alpha: alpha * 0.6)
+            ctx.setFillColor(ledColor.cgColor)
+            ctx.fillEllipse(in: CGRect(x: mx + machineW - 1.5, y: my + machineH - 1.4, width: 0.9, height: 0.9))
+
+            // 丸いドラム窓
+            let drumC = CGPoint(x: mx + machineW * 0.5, y: my + 3.2)
+            let drumR: CGFloat = 1.9
+            ctx.setFillColor(NSColor(calibratedRed: 0.22, green: 0.30, blue: 0.40, alpha: alpha * 0.85).cgColor)
+            ctx.fillEllipse(in: CGRect(x: drumC.x - drumR, y: drumC.y - drumR, width: drumR * 2, height: drumR * 2))
+
+            // くるくる回るカラフルな洗濯物のかたまり
+            if spinning {
+                let spinSpeed: CGFloat = (m % 2 == 0 ? 4.8 : -3.8)
+                let ang = clock * spinSpeed + CGFloat(m) * 1.7
+                let cx = drumC.x + cos(ang) * 0.75
+                let cy = drumC.y + sin(ang) * 0.75
+                ctx.setFillColor(NSColor(
+                    calibratedHue: clothHues[m % clothHues.count],
+                    saturation: 0.55,
+                    brightness: 0.90,
+                    alpha: alpha * 0.92
+                ).cgColor)
+                ctx.fillEllipse(in: CGRect(x: cx - 0.85, y: cy - 0.75, width: 1.7, height: 1.5))
+
+                // 白い泡のきらめき
+                let bx = drumC.x - cos(ang) * 0.65
+                let by = drumC.y - sin(ang) * 0.65
+                ctx.setFillColor(NSColor(calibratedWhite: 1.0, alpha: alpha * 0.75).cgColor)
+                ctx.fillEllipse(in: CGRect(x: bx - 0.5, y: by - 0.5, width: 1.0, height: 1.0))
+            }
+
+            // ドラム窓のシルバー枠
+            ctx.setStrokeColor(NSColor(calibratedWhite: 0.78, alpha: alpha * 0.9).cgColor)
+            ctx.setLineWidth(0.55)
+            ctx.strokeEllipse(in: CGRect(x: drumC.x - drumR, y: drumC.y - drumR, width: drumR * 2, height: drumR * 2))
+        }
+
+        // 洗濯が終わるのを待つシルエット（誰か利用中のとき）
+        let waitingGuests = min(1, (isWetWeather ? 1 : b.shopResidentGuests) + inShopCount)
+        if waitingGuests >= 1 {
+            let wx = winLeft + 3.2
+            let silColor = NSColor(calibratedRed: 0.16, green: 0.22, blue: 0.30, alpha: alpha * 0.82).cgColor
+            let sway = sin(b.shopCafePhase * 1.1) * 0.25
+            ctx.setFillColor(silColor)
+            ctx.fill(CGRect(x: wx - 1.5, y: winY, width: 3.0, height: 6.2))
+            ctx.fillEllipse(in: CGRect(x: wx - 1.6 + sway, y: winY + 6.4, width: 3.2, height: 3.2))
+        }
+
+        // ガラス窓の淡い斜め反射
+        ctx.setStrokeColor(NSColor(calibratedWhite: 1.0, alpha: 0.28 * alpha).cgColor)
+        ctx.setLineWidth(1.2)
+        ctx.beginPath()
+        ctx.move(to: CGPoint(x: winLeft + 2.5, y: winY + winH - 1.0))
+        ctx.addLine(to: CGPoint(x: winLeft + 6.5, y: winY + winH - 5.0))
+        ctx.strokePath()
+        ctx.restoreGState()
+
+        // シルバーのアルミ窓枠
+        ctx.setStrokeColor(NSColor(calibratedRed: 0.42, green: 0.52, blue: 0.62, alpha: alpha * 0.90).cgColor)
+        ctx.setLineWidth(0.9)
+        ctx.stroke(winRect)
+
+        // 自動ドア風のガラスドア
+        let doorRect = CGRect(x: doorCenterX - doorW * 0.5, y: 0.5, width: doorW, height: doorH)
+        ctx.setFillColor(NSColor(calibratedRed: 0.78, green: 0.92, blue: 1.0, alpha: (0.45 + 0.38 * max(glowStrength, b.shopDoorOpen)) * alpha).cgColor)
+        ctx.fill(doorRect)
+        ctx.setStrokeColor(NSColor(calibratedRed: 0.42, green: 0.52, blue: 0.62, alpha: alpha * 0.92).cgColor)
+        ctx.setLineWidth(0.9)
+        ctx.stroke(doorRect)
+
+        // 清潔感のある淡い水色＆白のフラット看板バー（文字なし・丸いドラムモチーフ）
+        let signRect = CGRect(x: shopLeft, y: 14.6, width: shopW, height: 3.4)
+        ctx.setFillColor(NSColor(calibratedRed: 0.32, green: 0.62, blue: 0.84, alpha: alpha * 0.92).cgColor)
+        ctx.addPath(CGPath(roundedRect: signRect, cornerWidth: 1.0, cornerHeight: 1.0, transform: nil))
+        ctx.fillPath()
+
+        // 看板上の白い丸モチーフ（洗濯機ドラムのピクト）
+        let badgeC = CGPoint(x: shopLeft + 4.5, y: 16.3)
+        ctx.setStrokeColor(NSColor(calibratedWhite: 0.98, alpha: alpha * 0.9).cgColor)
+        ctx.setLineWidth(0.85)
+        ctx.strokeEllipse(in: CGRect(x: badgeC.x - 1.1, y: badgeC.y - 1.1, width: 2.2, height: 2.2))
 
         ctx.restoreGState()
     }

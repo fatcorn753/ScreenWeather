@@ -19,6 +19,7 @@ enum ShopKind {
     case cafe
     case bookstore
     case izakaya
+    case laundromat
 }
 
 struct TownBuilding {

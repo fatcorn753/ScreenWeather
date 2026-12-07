@@ -465,7 +465,11 @@ final class MiniTownEngine {
                               let bIdx = buildings.indices.first(where: { idx in
                                   let b = buildings[idx]
                                   guard b.hasShop && abs((b.x + b.shopDoorOffset) - p.x) < 3.5 else { return false }
-                                  return b.shopKind == .izakaya ? profile.izakayaOpen : profile.cafeOpen
+                                  switch b.shopKind {
+                                  case .izakaya: return profile.izakayaOpen
+                                  case .laundromat: return true // 24時間営業
+                                  case .cafe, .bookstore: return profile.cafeOpen
+                                  }
                               }),
                               people.filter({ $0.shopBuildingIndex == bIdx }).count < 2,
                               CGFloat.random(in: 0...1) < dt * 0.9 {
@@ -1187,27 +1191,28 @@ final class MiniTownEngine {
             }
         }
 
-        // 1階の小さなお店(カフェ1軒 + 本屋さん1軒 + 居酒屋1軒)
+        // 1階の小さなお店(カフェ + 本屋さん + 居酒屋 + 24時間コインランドリー)
         let shopCandidates = buildings.indices.filter { idx in
             let b = buildings[idx]
             return b.depthLayer == 1 && b.width >= 48 && b.height >= 36 && b.x > 40 && (b.x + b.width) < (width - 40)
         }.shuffled()
         let shopOrder: [(ShopKind, CGFloat)] = [
-            (.cafe, 0.02),      // レンガ赤オーニングのカフェ
-            (.bookstore, 0.38), // 深緑オーニングの本屋さん
-            (.izakaya, 0.62)    // 紺色の暖簾＆赤ちょうちんの居酒屋
+            (.cafe, 0.02),       // レンガ赤オーニングのカフェ
+            (.bookstore, 0.38),  // 深緑オーニングの本屋さん
+            (.izakaya, 0.62),    // 紺色の暖簾＆赤ちょうちんの居酒屋
+            (.laundromat, 0.56)  // 24時間営業の青いコインランドリー
         ]
         var placedShopXs: [CGFloat] = []
         for idx in shopCandidates {
             guard placedShopXs.count < shopOrder.count else { break }
             let cx = buildings[idx].x + buildings[idx].width * 0.5
-            if placedShopXs.contains(where: { abs($0 - cx) < 130 }) { continue }
+            if placedShopXs.contains(where: { abs($0 - cx) < 110 }) { continue }
             let (kind, hue) = shopOrder[placedShopXs.count]
             buildings[idx].hasShop = true
             buildings[idx].shopKind = kind
             buildings[idx].shopAwningHue = hue
             buildings[idx].shopDoorOffset = buildings[idx].width - 10.5
-            buildings[idx].shopResidentGuests = kind == .bookstore ? 1 : 2
+            buildings[idx].shopResidentGuests = (kind == .bookstore || kind == .laundromat) ? 1 : 2
             buildings[idx].shopCafePhase = CGFloat.random(in: 0...(2 * .pi))
             buildings[idx].shopResidentTimer = CGFloat.random(in: 18...34)
             placedShopXs.append(cx)
