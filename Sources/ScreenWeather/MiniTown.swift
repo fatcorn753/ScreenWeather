@@ -17,6 +17,8 @@ final class MiniTownEngine {
     private(set) var picnics: [PicnicSpot] = []
     private(set) var puddles: [TownPuddle] = []
     private(set) var ripples: [PuddleRipple] = []
+    private(set) var stalker = TownStalkerEvent()
+    private(set) var chase = TownChaseEvent()
     var puddleAmount: CGFloat = 0
     private var rippleTimer: CGFloat = 0.25
     var clock: CGFloat = 0
@@ -565,6 +567,9 @@ final class MiniTownEngine {
         // 3.48. 雨の日の水たまり＆波紋
         updatePuddles(dt: dt, settings: settings)
 
+        // 3.49. レア事件イベント（尾行者 & 怪盗vsおまわりさん）
+        updateMysteryEvents(dt: dt, settings: settings)
+
         // 3.5. Update snowmen melting & cooldown
         if isSnowing {
             snowmanSpawnCooldown = max(0, snowmanSpawnCooldown - dt)
@@ -1098,6 +1103,110 @@ final class MiniTownEngine {
         }
     }
 
+    private func updateMysteryEvents(dt: CGFloat, settings: WeatherSettingsSnapshot) {
+        let resolved = resolvedMode(settings.townTimeMode)
+
+        // 1. 尾行者イベント（夕方・夜・深夜にときどき発生）
+        if stalker.active {
+            stalker.duration -= dt
+            if let tid = stalker.targetID,
+               let tIdx = people.firstIndex(where: { $0.id == tid }),
+               !people[tIdx].isOffDuty, !people[tIdx].isRiding, !people[tIdx].isInShop,
+               people[tIdx].chatPartnerID == nil, people[tIdx].stopIndex == nil,
+               stalker.duration > 0 {
+                stalker.fade = min(1, stalker.fade + dt * 2.5)
+                let target = people[tIdx]
+
+                if stalker.lookBackTimer > 0 {
+                    // ターゲットが立ち止まって振り返る → 尾行者は慌てて反対を向いて知らんぷり！
+                    stalker.lookBackTimer -= dt
+                    people[tIdx].pauseTimer = max(people[tIdx].pauseTimer, 0.2)
+                    people[tIdx].direction = stalker.x < target.x ? -1 : 1
+                    stalker.direction = stalker.x < target.x ? -1 : 1
+                    if stalker.lookBackTimer <= 0 {
+                        people[tIdx].direction = stalker.targetSavedDir
+                        stalker.lookBackCooldown = CGFloat.random(in: 5.5...9.5)
+                    }
+                } else {
+                    // ターゲットの 26pt 後ろをそろ〜っと尾行
+                    let desiredX = target.x - target.direction * 26.0
+                    let dx = desiredX - stalker.x
+                    if abs(dx) > 1.8 {
+                        let moveDir: CGFloat = dx >= 0 ? 1 : -1
+                        let speed = min(46, max(16, abs(dx) * 1.6))
+                        stalker.x += moveDir * speed * dt
+                        stalker.direction = target.direction
+                        stalker.walkPhase += dt * (speed * 0.26)
+                    } else {
+                        stalker.direction = target.direction
+                    }
+
+                    // 画面中央付近にいるとき、たまにターゲットが「ん？」と振り返る
+                    stalker.lookBackCooldown -= dt
+                    if stalker.lookBackCooldown <= 0 && target.x > 80 && target.x < size.width - 80 && abs(dx) < 18 {
+                        stalker.targetSavedDir = target.direction
+                        stalker.lookBackTimer = CGFloat.random(in: 1.8...2.8)
+                    }
+                }
+            } else {
+                // 終了時はすっとフェードアウト
+                stalker.fade -= dt * 2.0
+                if stalker.fade <= 0 {
+                    stalker.active = false
+                    stalker.targetID = nil
+                    stalker.cooldown = CGFloat.random(in: 28...55)
+                }
+            }
+        } else if resolved == .evening || resolved == .night || resolved == .lateNight {
+            stalker.cooldown -= dt
+            if stalker.cooldown <= 0 {
+                let candidates = people.filter { p in
+                    !p.isOffDuty && !p.isCouple && !p.hasDog && !p.isRiding && !p.isInShop
+                        && p.chatPartnerID == nil && p.stopIndex == nil
+                        && p.x > 60 && p.x < size.width - 60
+                }
+                if let target = candidates.randomElement() {
+                    stalker.active = true
+                    stalker.targetID = target.id
+                    stalker.x = target.x - target.direction * 34.0
+                    stalker.direction = target.direction
+                    stalker.duration = CGFloat.random(in: 18...30)
+                    stalker.lookBackCooldown = CGFloat.random(in: 3.5...6.5)
+                    stalker.lookBackTimer = 0
+                    stalker.fade = 0
+                } else {
+                    stalker.cooldown = 6.0
+                }
+            }
+        }
+
+        // 2. 怪盗 vs おまわりさん追いかけっこ（夜・深夜にときどき発生）
+        if chase.active {
+            chase.thiefX += chase.direction * chase.speed * dt
+            // おまわりさんは少し波のあるスピードで必死に追いかける
+            let copSpeed = chase.speed * (0.98 + sin(clock * 3.0) * 0.05)
+            chase.copX += chase.direction * copSpeed * dt
+            chase.runPhase += dt * 15.0
+
+            let done = (chase.direction > 0 && chase.copX > size.width + 40)
+                || (chase.direction < 0 && chase.copX < -40)
+            if done {
+                chase.active = false
+                chase.cooldown = CGFloat.random(in: 35...70)
+            }
+        } else if resolved == .night || resolved == .lateNight {
+            chase.cooldown -= dt
+            if chase.cooldown <= 0 {
+                chase.active = true
+                chase.direction = Bool.random() ? 1 : -1
+                chase.speed = CGFloat.random(in: 72...88)
+                chase.thiefX = chase.direction > 0 ? -24 : size.width + 24
+                chase.copX = chase.thiefX - chase.direction * 38.0
+                chase.runPhase = 0
+            }
+        }
+    }
+
     // MARK: - Procedural Town Generation
 
     private func generateTown(width: CGFloat) {
@@ -1412,18 +1521,19 @@ final class MiniTownEngine {
         let hour = h < 0 ? h + 24.0 : h
 
         // (hour, r, g, b, windowAlpha, litFraction, lampGlow, headlight)
+        // 画面輝度を上げなくても夜のシルエットがしっかり見えるよう、夜〜深夜の暗藍を少し持ち上げている
         let keys: [(CGFloat, CGFloat, CGFloat, CGFloat, CGFloat, CGFloat, CGFloat, CGFloat)] = [
-            (0.0,  0.06, 0.08, 0.13, 0.78, 0.20, 0.95, 1.00), // 深夜
-            (4.8,  0.08, 0.10, 0.17, 0.65, 0.25, 0.90, 0.95), // 夜明け前
-            (6.5,  0.22, 0.25, 0.35, 0.30, 0.60, 0.28, 0.30), // 朝焼け
-            (8.5,  0.30, 0.35, 0.44, 0.16, 0.85, 0.02, 0.05), // 朝
-            (12.5, 0.33, 0.37, 0.45, 0.12, 1.00, 0.00, 0.00), // 真昼
-            (15.5, 0.30, 0.32, 0.40, 0.22, 0.90, 0.10, 0.12), // 午後
-            (17.4, 0.22, 0.18, 0.27, 0.68, 0.88, 0.72, 0.72), // 夕焼け
-            (19.2, 0.12, 0.14, 0.21, 0.90, 1.00, 0.96, 1.00), // 宵の口
-            (21.5, 0.10, 0.12, 0.18, 0.92, 1.00, 1.00, 1.00), // 夜
-            (23.5, 0.06, 0.08, 0.13, 0.78, 0.20, 0.95, 1.00), // 深夜入り
-            (24.0, 0.06, 0.08, 0.13, 0.78, 0.20, 0.95, 1.00)
+            (0.0,  0.14, 0.17, 0.26, 0.84, 0.24, 0.96, 1.00), // 深夜
+            (4.8,  0.16, 0.19, 0.29, 0.72, 0.30, 0.92, 0.95), // 夜明け前
+            (6.5,  0.26, 0.30, 0.40, 0.32, 0.60, 0.28, 0.30), // 朝焼け
+            (8.5,  0.32, 0.37, 0.46, 0.16, 0.85, 0.02, 0.05), // 朝
+            (12.5, 0.35, 0.39, 0.48, 0.12, 1.00, 0.00, 0.00), // 真昼
+            (15.5, 0.32, 0.35, 0.44, 0.22, 0.90, 0.10, 0.12), // 午後
+            (17.4, 0.26, 0.22, 0.33, 0.72, 0.88, 0.75, 0.75), // 夕焼け
+            (19.2, 0.19, 0.22, 0.32, 0.92, 1.00, 0.98, 1.00), // 宵の口
+            (21.5, 0.17, 0.20, 0.30, 0.95, 1.00, 1.00, 1.00), // 夜
+            (23.5, 0.14, 0.17, 0.26, 0.84, 0.24, 0.96, 1.00), // 深夜入り
+            (24.0, 0.14, 0.17, 0.26, 0.84, 0.24, 0.96, 1.00)
         ]
 
         var k0 = keys[0]
@@ -1461,10 +1571,11 @@ final class MiniTownEngine {
     private func sampleDaylightRim(hour rawHour: CGFloat) -> CGFloat {
         let h = rawHour.truncatingRemainder(dividingBy: 24.0)
         let hour = h < 0 ? h + 24.0 : h
-        if hour < 5.5 || hour > 19.2 { return 0.0 }
-        if hour < 7.5 { return (hour - 5.5) / 2.0 }
+        // 夜〜深夜でも最低 0.48 の繊細な月明かりリムを残して視認性を確保
+        if hour < 5.5 || hour > 19.2 { return 0.48 }
+        if hour < 7.5 { return 0.48 + 0.52 * ((hour - 5.5) / 2.0) }
         if hour <= 16.0 { return 1.0 }
-        return max(0.0, 1.0 - (hour - 16.0) / 3.2)
+        return max(0.48, 1.0 - 0.52 * ((hour - 16.0) / 3.2))
     }
 
     func sampleSkyRGBA(hour rawHour: CGFloat, weather: WeatherType) -> (r: CGFloat, g: CGFloat, b: CGFloat, a: CGFloat) {

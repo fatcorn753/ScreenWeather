@@ -235,3 +235,29 @@ struct PuddleRipple {
     var life: CGFloat
     var maxLife: CGFloat
 }
+
+/// 怪しい尾行者イベント（前の人が振り返ると反対を向いて知らんぷりする）
+struct TownStalkerEvent {
+    var active: Bool = false
+    var cooldown: CGFloat = 18.0
+    var targetID: UUID? = nil
+    var x: CGFloat = 0
+    var direction: CGFloat = 1
+    var walkPhase: CGFloat = 0
+    var duration: CGFloat = 0
+    var lookBackCooldown: CGFloat = 4.5
+    var lookBackTimer: CGFloat = 0      // > 0 の間、ターゲットが振り返って尾行者が知らんぷり
+    var targetSavedDir: CGFloat = 1
+    var fade: CGFloat = 0
+}
+
+/// 深夜の怪盗（白い風呂敷包み）vs おまわりさん（懐中電灯）追いかけっこ
+struct TownChaseEvent {
+    var active: Bool = false
+    var cooldown: CGFloat = 24.0
+    var direction: CGFloat = 1
+    var thiefX: CGFloat = 0
+    var copX: CGFloat = 0
+    var speed: CGFloat = 78
+    var runPhase: CGFloat = 0
+}
