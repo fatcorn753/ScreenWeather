@@ -592,8 +592,11 @@ extension MiniTownEngine {
         }
         ctx.strokePath()
 
-        // Coat / Torso (small tapered silhouette)
-        ctx.setFillColor(NSColor(calibratedRed: 0.21, green: 0.24, blue: 0.34, alpha: alpha * 0.96).cgColor)
+        // Coat / Torso (small tapered silhouette — ナンパ専任キャラはワインレッド系ジャケットでチャラく見分けやすく)
+        let torsoColor = p.canFlirt
+            ? NSColor(calibratedRed: 0.42, green: 0.16, blue: 0.28, alpha: alpha * 0.97).cgColor
+            : NSColor(calibratedRed: 0.21, green: 0.24, blue: 0.34, alpha: alpha * 0.96).cgColor
+        ctx.setFillColor(torsoColor)
         let coat = CGMutablePath()
         coat.move(to: CGPoint(x: baseX + leanX - 2.4, y: shoulderY))
         coat.addLine(to: CGPoint(x: baseX + leanX + 2.4, y: shoulderY))
@@ -603,11 +606,47 @@ extension MiniTownEngine {
         ctx.addPath(coat)
         ctx.fillPath()
 
+        // チャラいナンパ師の胸元（開いた白T＋小さなゴールドのネックレス風アクセント）
+        if p.canFlirt {
+            let vNeck = CGMutablePath()
+            vNeck.move(to: CGPoint(x: baseX + leanX - 1.0 + p.direction * 0.4, y: shoulderY))
+            vNeck.addLine(to: CGPoint(x: baseX + leanX + 1.0 + p.direction * 0.4, y: shoulderY))
+            vNeck.addLine(to: CGPoint(x: baseX + leanX + p.direction * 0.5, y: shoulderY - 2.6))
+            vNeck.closeSubpath()
+            ctx.setFillColor(NSColor(calibratedWhite: 0.95, alpha: alpha * 0.92).cgColor)
+            ctx.addPath(vNeck)
+            ctx.fillPath()
+
+            ctx.setFillColor(NSColor(calibratedRed: 1.0, green: 0.84, blue: 0.32, alpha: alpha * 0.95).cgColor)
+            ctx.fillEllipse(in: CGRect(x: baseX + leanX + p.direction * 0.5 - 0.55, y: shoulderY - 1.8, width: 1.1, height: 1.1))
+        }
+
         // Head
         let headR: CGFloat = 2.5
         let headRect = CGRect(x: baseX + leanX - headR, y: headY - headR, width: headR * 2, height: headR * 2)
         ctx.setFillColor(NSColor(calibratedRed: 0.23, green: 0.26, blue: 0.35, alpha: alpha * 0.96).cgColor)
         ctx.fillEllipse(in: headRect)
+
+        // ナンパ師の金髪ツンツンヘア＆サングラス
+        if p.canFlirt {
+            let hx = baseX + leanX
+            let hair = CGMutablePath()
+            hair.move(to: CGPoint(x: hx - 2.5, y: headY + 0.6))
+            hair.addLine(to: CGPoint(x: hx - 1.7, y: headY + 3.4))
+            hair.addLine(to: CGPoint(x: hx - 0.4, y: headY + 2.3))
+            hair.addLine(to: CGPoint(x: hx + 0.6, y: headY + 3.8))
+            hair.addLine(to: CGPoint(x: hx + 1.7, y: headY + 2.5))
+            hair.addLine(to: CGPoint(x: hx + 2.8 * p.direction, y: headY + 2.8))
+            hair.addLine(to: CGPoint(x: hx + 2.4, y: headY + 0.5))
+            hair.closeSubpath()
+            ctx.setFillColor(NSColor(calibratedRed: 0.96, green: 0.80, blue: 0.34, alpha: alpha * 0.96).cgColor)
+            ctx.addPath(hair)
+            ctx.fillPath()
+
+            // 小さな黒サングラス
+            ctx.setFillColor(NSColor(calibratedWhite: 0.06, alpha: alpha * 0.95).cgColor)
+            ctx.fill(CGRect(x: hx + (p.direction > 0 ? 0.1 : -2.2), y: headY - 0.4, width: 2.1, height: 1.0))
+        }
 
         // 明るい時間〜夜まで、背景に埋もれない繊細な輪郭リムを入れる
         if daylightRim > 0.05 {
