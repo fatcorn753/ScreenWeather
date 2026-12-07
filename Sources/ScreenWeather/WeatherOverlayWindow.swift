@@ -40,9 +40,9 @@ final class WeatherOverlayWindow: NSWindow {
 }
 
 final class WeatherCanvasView: NSView {
-    private let screen: NSScreen
+    private let screen: NSScreen?
     private let state: WeatherState
-    private let engine = WeatherEngine()
+    let engine = WeatherEngine()
     private let windowTracker = WindowTracker()
 
     private var renderTimer: Timer?
@@ -68,6 +68,15 @@ final class WeatherCanvasView: NSView {
         engine.resize(to: frameRect.size)
         snowSprite = Self.makeSnowSprite()
         startLoop()
+    }
+
+    init(offscreenFrame frameRect: NSRect, state: WeatherState) {
+        self.screen = nil
+        self.state = state
+        super.init(frame: frameRect)
+
+        engine.resize(to: frameRect.size)
+        snowSprite = Self.makeSnowSprite()
     }
 
     @available(*, unavailable)
@@ -123,6 +132,7 @@ final class WeatherCanvasView: NSView {
 
     @MainActor
     private func tick() {
+        guard let screen = screen else { return }
         let now = CACurrentMediaTime()
         let dt = CGFloat(now - lastFrameTime)
         lastFrameTime = now
@@ -195,21 +205,24 @@ final class WeatherCanvasView: NSView {
     override func draw(_ dirtyRect: NSRect) {
         guard let ctx = NSGraphicsContext.current?.cgContext else { return }
         ctx.clear(bounds)
-
         let globalOpacity = CGFloat(state.opacity) * fullscreenVisibility
+        renderOverlay(in: ctx, rect: bounds, globalOpacity: globalOpacity)
+    }
+
+    func renderOverlay(in ctx: CGContext, rect: CGRect, globalOpacity: CGFloat) {
         guard globalOpacity > 0.01 else { return }
 
         // 1. Lightning screen flash
         if engine.flashAlpha > 0.005 {
             ctx.setFillColor(NSColor(calibratedRed: 0.88, green: 0.94, blue: 1.0, alpha: engine.flashAlpha * globalOpacity).cgColor)
-            ctx.fill(bounds)
+            ctx.fill(rect)
         }
 
         // 2. Blizzard subtle atmospheric haze
         if state.weather == .blizzard {
             let hazeAlpha = CGFloat(state.intensity) * 0.08 * globalOpacity
             ctx.setFillColor(NSColor(calibratedWhite: 0.95, alpha: hazeAlpha).cgColor)
-            ctx.fill(bounds)
+            ctx.fill(rect)
         }
 
         // 3. Lightning bolts & meteors/stars

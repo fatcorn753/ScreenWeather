@@ -75,6 +75,24 @@ final class MiniTownEngine {
         }
     }
 
+    /// プロモ映像用: ネオン街のホテルにカップル1組を入室させ、ホテル中心の X 座標を返す
+    func stageHotelDemoCheckIn() -> CGFloat? {
+        guard let hIdx = buildings.indices.first(where: { buildings[$0].hasShop && buildings[$0].shopKind == .hotel }),
+              let cIdx = people.indices.first(where: { people[$0].isCouple && !people[$0].isInShop }) else {
+            return nil
+        }
+        people[cIdx].isOffDuty = false
+        people[cIdx].shopBuildingIndex = hIdx
+        people[cIdx].isEnteringShop = false
+        people[cIdx].isInShop = true
+        people[cIdx].fade = 0
+        people[cIdx].shopTimer = 14.0
+        people[cIdx].x = buildings[hIdx].x + buildings[hIdx].shopDoorOffset
+        buildings[hIdx].shopCafePhase = 0.2
+        buildings[hIdx].hotelSceneVariant = 0
+        return buildings[hIdx].x + buildings[hIdx].width * 0.5
+    }
+
     /// Returns roof height at `x` for foreground buildings (used for rain splashes on roofs).
     func roofY(at x: CGFloat) -> CGFloat? {
         for b in buildings where b.depthLayer == 1 {
@@ -703,13 +721,13 @@ final class MiniTownEngine {
             }
         }
 
-        // 3.25. ナンパの開始（夕方〜深夜、専任の1人だけ・一時カップルも最大1組まで）
+        // 3.25. ナンパの開始（ネオン街の夕方〜深夜のみ、専任の1人だけ・一時カップルも最大1組まで）
         let resolvedNow = resolvedMode(settings.townTimeMode)
         let flirtActiveHours = (resolvedNow == .evening || resolvedNow == .night || resolvedNow == .lateNight)
         let activeFlirts = people.filter { $0.flirtTargetID != nil }.count
         let activeTempCouples = people.filter { $0.isTemporaryCouple }.count
-        if flirtActiveHours && activeFlirts < 1 && activeTempCouples < 1 {
-            let flirtRate: CGFloat = currentTheme == .neon ? 1.15 : 0.35
+        if currentTheme == .neon && flirtActiveHours && activeFlirts < 1 && activeTempCouples < 1 {
+            let flirtRate: CGFloat = 1.15
             flirtOuter: for i in 0..<people.count {
                 let a = people[i]
                 guard a.canFlirt, isFlirtReady(a) else { continue }
@@ -1841,7 +1859,7 @@ final class MiniTownEngine {
         let coupleIndices = Set((0..<personCount).filter { !dogOwnerIndices.contains($0) }.prefix(coupleTargetCount))
         let remaining = (0..<personCount).filter { !dogOwnerIndices.contains($0) && !coupleIndices.contains($0) }
         let groupIndex = remaining.first
-        let flirterIndex = remaining.dropFirst().first
+        let flirterIndex = isNeon ? remaining.dropFirst().first : nil
         let umbrellaHues: [CGFloat] = [0.02, 0.09, 0.14, 0.56, 0.62, 0.88, 0.96]
         for idx in 0..<personCount {
             let dir: CGFloat = Bool.random() ? 1 : -1
