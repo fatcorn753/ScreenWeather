@@ -208,6 +208,7 @@ final class MiniTownEngine {
             p.chatCooldown = max(0, p.chatCooldown - dt)
             p.shopCooldown = max(0, p.shopCooldown - dt)
             if p.bagTimer > 0 { p.bagTimer = max(0, p.bagTimer - dt) }
+            if p.tipsyTimer > 0 { p.tipsyTimer = max(0, p.tipsyTimer - dt) }
             p.sitBlend += ((p.isSitting ? 1.0 : 0.0) - p.sitBlend) * min(1, dt * 4.0)
             if p.isAlighting {
                 if p.alightDelay > 0 {
@@ -254,7 +255,12 @@ final class MiniTownEngine {
                 if p.shopTimer <= 0 {
                     p.isInShop = false
                     p.isExitingShop = true
-                    p.bagTimer = CGFloat.random(in: 24...42)
+                    if let bIdx = p.shopBuildingIndex, buildings.indices.contains(bIdx), buildings[bIdx].shopKind == .izakaya {
+                        // 居酒屋帰りは紙袋ではなくほんのり千鳥足
+                        p.tipsyTimer = CGFloat.random(in: 20...34)
+                    } else {
+                        p.bagTimer = CGFloat.random(in: 24...42)
+                    }
                     p.direction = Bool.random() ? 1 : -1
                     p.shopCooldown = CGFloat.random(in: 35...60)
                 }
@@ -455,10 +461,11 @@ final class MiniTownEngine {
                         p.sweepPileID = pile.id
                         p.sweepPhase = 0
                         p.sweepDuration = CGFloat.random(in: 9...16)
-                    } else if profile.cafeOpen, !p.hasDog, p.bagTimer <= 0, p.shopCooldown <= 0,
+                    } else if !p.hasDog, p.bagTimer <= 0, p.tipsyTimer <= 0, p.shopCooldown <= 0,
                               let bIdx = buildings.indices.first(where: { idx in
                                   let b = buildings[idx]
-                                  return b.hasShop && abs((b.x + b.shopDoorOffset) - p.x) < 3.5
+                                  guard b.hasShop && abs((b.x + b.shopDoorOffset) - p.x) < 3.5 else { return false }
+                                  return b.shopKind == .izakaya ? profile.izakayaOpen : profile.cafeOpen
                               }),
                               people.filter({ $0.shopBuildingIndex == bIdx }).count < 2,
                               CGFloat.random(in: 0...1) < dt * 0.9 {
@@ -477,7 +484,7 @@ final class MiniTownEngine {
                     if !settings.weather.isRainy && CGFloat.random(in: 0...1) < dt * 0.06 {
                         p.pauseTimer = CGFloat.random(in: 1.5...3.5)
                     } else {
-                        let rushMult: CGFloat = p.startledTimer > 0 ? 1.55 : 1.0
+                        let rushMult: CGFloat = p.startledTimer > 0 ? 1.55 : (p.tipsyTimer > 0 ? 0.78 : 1.0)
                         let speed = p.baseSpeed * weatherSpeedMult * rushMult
                         p.x += p.direction * speed * dt
                         p.walkPhase += dt * (speed * 0.28)
@@ -694,6 +701,7 @@ final class MiniTownEngine {
         let maxQueuePerStop: Int
         let queueJoinRate: CGFloat
         let cafeOpen: Bool
+        let izakayaOpen: Bool
         let laundryAllowed: Bool
     }
 
@@ -725,7 +733,7 @@ final class MiniTownEngine {
                 cyclistsEnabled: true, cyclistCooldownRange: 2.5...7.0,
                 tramRunning: true, tramCooldownRange: 6.0...12.0,
                 maxQueuePerStop: 5, queueJoinRate: 2.6,
-                cafeOpen: true, laundryAllowed: true
+                cafeOpen: true, izakayaOpen: false, laundryAllowed: true
             )
         case .day:
             return DayCycleProfile(
@@ -734,17 +742,17 @@ final class MiniTownEngine {
                 cyclistsEnabled: true, cyclistCooldownRange: 6.0...14.0,
                 tramRunning: true, tramCooldownRange: 13.0...22.0,
                 maxQueuePerStop: 2, queueJoinRate: 0.8,
-                cafeOpen: true, laundryAllowed: true
+                cafeOpen: true, izakayaOpen: false, laundryAllowed: true
             )
         case .evening:
-            // 帰宅ラッシュ: 乗る人はほとんどおらず、電車から降りてくる人が多い。洗濯物は取り込まれる
+            // 帰宅ラッシュ: 乗る人はほとんどおらず、電車から降りてくる人が多い。居酒屋が開店し、洗濯物は取り込まれる
             return DayCycleProfile(
                 activePeopleRatio: 0.95, walkSpeedMult: 1.10,
                 activeCarRatio: 0.92,
                 cyclistsEnabled: true, cyclistCooldownRange: 3.5...9.0,
                 tramRunning: true, tramCooldownRange: 7.5...13.0,
                 maxQueuePerStop: 1, queueJoinRate: 0.22,
-                cafeOpen: true, laundryAllowed: false
+                cafeOpen: true, izakayaOpen: true, laundryAllowed: false
             )
         case .night, .world, .real:
             return DayCycleProfile(
@@ -753,17 +761,17 @@ final class MiniTownEngine {
                 cyclistsEnabled: true, cyclistCooldownRange: 9.0...18.0,
                 tramRunning: true, tramCooldownRange: 16.0...26.0,
                 maxQueuePerStop: 2, queueJoinRate: 0.55,
-                cafeOpen: true, laundryAllowed: false
+                cafeOpen: true, izakayaOpen: true, laundryAllowed: false
             )
         case .lateNight:
-            // 深夜: カフェ閉店・終電でお休み・人通りはごくわずか
+            // 深夜: カフェ・本屋は閉店＆終電でお休み。居酒屋だけぽつんと赤ちょうちんが灯る
             return DayCycleProfile(
                 activePeopleRatio: 0.18, walkSpeedMult: 0.86,
                 activeCarRatio: 0.22,
                 cyclistsEnabled: false, cyclistCooldownRange: 20.0...40.0,
                 tramRunning: false, tramCooldownRange: 30.0...60.0,
                 maxQueuePerStop: 0, queueJoinRate: 0,
-                cafeOpen: false, laundryAllowed: false
+                cafeOpen: false, izakayaOpen: true, laundryAllowed: false
             )
         }
     }
@@ -1179,23 +1187,27 @@ final class MiniTownEngine {
             }
         }
 
-        // 1階の小さなお店(カフェ1軒 + 本屋さん1軒)
+        // 1階の小さなお店(カフェ1軒 + 本屋さん1軒 + 居酒屋1軒)
         let shopCandidates = buildings.indices.filter { idx in
             let b = buildings[idx]
             return b.depthLayer == 1 && b.width >= 48 && b.height >= 36 && b.x > 40 && (b.x + b.width) < (width - 40)
         }.shuffled()
-        let awningHues: [CGFloat] = [0.02, 0.38] // カフェ: レンガ赤系 / 本屋: 落ち着いた深緑系
+        let shopOrder: [(ShopKind, CGFloat)] = [
+            (.cafe, 0.02),      // レンガ赤オーニングのカフェ
+            (.bookstore, 0.38), // 深緑オーニングの本屋さん
+            (.izakaya, 0.62)    // 紺色の暖簾＆赤ちょうちんの居酒屋
+        ]
         var placedShopXs: [CGFloat] = []
         for idx in shopCandidates {
-            guard placedShopXs.count < 2 else { break }
+            guard placedShopXs.count < shopOrder.count else { break }
             let cx = buildings[idx].x + buildings[idx].width * 0.5
-            if placedShopXs.contains(where: { abs($0 - cx) < 170 }) { continue }
-            let isBookstore = (placedShopXs.count == 1)
+            if placedShopXs.contains(where: { abs($0 - cx) < 130 }) { continue }
+            let (kind, hue) = shopOrder[placedShopXs.count]
             buildings[idx].hasShop = true
-            buildings[idx].shopKind = isBookstore ? .bookstore : .cafe
-            buildings[idx].shopAwningHue = awningHues[placedShopXs.count % awningHues.count]
+            buildings[idx].shopKind = kind
+            buildings[idx].shopAwningHue = hue
             buildings[idx].shopDoorOffset = buildings[idx].width - 10.5
-            buildings[idx].shopResidentGuests = isBookstore ? 1 : 2
+            buildings[idx].shopResidentGuests = kind == .bookstore ? 1 : 2
             buildings[idx].shopCafePhase = CGFloat.random(in: 0...(2 * .pi))
             buildings[idx].shopResidentTimer = CGFloat.random(in: 18...34)
             placedShopXs.append(cx)

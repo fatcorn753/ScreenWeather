@@ -18,6 +18,7 @@ struct TownWindow {
 enum ShopKind {
     case cafe
     case bookstore
+    case izakaya
 }
 
 struct TownBuilding {
@@ -137,6 +138,7 @@ struct TownPerson {
     var isInShop: Bool = false
     var isExitingShop: Bool = false
     var bagTimer: CGFloat = 0
+    var tipsyTimer: CGFloat = 0       // 居酒屋帰りのほんのり千鳥足
     var shopCooldown: CGFloat = 0
     // (7) 雨の日に相合い傘で歩く2人組
     var isCouple: Bool = false

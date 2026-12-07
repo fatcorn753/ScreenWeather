@@ -88,7 +88,8 @@ extension MiniTownEngine {
             }
             if b.hasShop {
                 let inShopCount = people.filter { $0.isInShop && $0.shopBuildingIndex == idx }.count
-                drawShopfront(b, inShopCount: inShopCount, cafeOpen: profile.cafeOpen, in: ctx, alpha: alpha * 0.92, lighting: lighting)
+                let isOpen = b.shopKind == .izakaya ? profile.izakayaOpen : profile.cafeOpen
+                drawShopfront(b, inShopCount: inShopCount, isOpen: isOpen, in: ctx, alpha: alpha * 0.92, lighting: lighting)
             }
         }
         drawSmoke(in: ctx, alpha: alpha)
@@ -498,6 +499,7 @@ extension MiniTownEngine {
         let shovelLean: CGFloat = p.isShoveling ? p.direction * (1.8 + cos(p.shovelPhase) * 1.4) : 0
         var leanX: CGFloat = p.isShoveling ? shovelLean : (weather.isSnowy ? p.direction * 1.6 : 0)
         if p.isSweeping { leanX = p.direction * (1.3 + sin(p.sweepPhase) * 1.0) }
+        if p.tipsyTimer > 0 && !still { leanX += sin(p.walkPhase * 0.65) * 2.0 }
         leanX += p.direction * (nod * 0.9 + bowT * 2.4)
         if still && !chatting && !p.isShoveling { leanX += sin(p.idlePhase) * 0.3 }
         leanX += sit * sin(p.idlePhase) * 0.5
@@ -1353,11 +1355,18 @@ extension MiniTownEngine {
         ctx.restoreGState()
     }
 
-    private func drawShopfront(_ b: TownBuilding, inShopCount: Int, cafeOpen: Bool, in ctx: CGContext, alpha: CGFloat, lighting: TownLighting) {
+    private func drawShopfront(_ b: TownBuilding, inShopCount: Int, isOpen: Bool, in ctx: CGContext, alpha: CGFloat, lighting: TownLighting) {
         let shopLeft = b.x + 4
         let shopRight = b.x + b.width - 4
         let shopW = shopRight - shopLeft
         guard shopW >= 32 else { return }
+
+        if b.shopKind == .izakaya {
+            drawIzakayaFront(b, inShopCount: inShopCount, isOpen: isOpen, shopLeft: shopLeft, shopW: shopW, in: ctx, alpha: alpha, lighting: lighting)
+            return
+        }
+
+        let cafeOpen = isOpen
 
         let doorCenterX = b.x + b.shopDoorOffset
         let doorW: CGFloat = 6.8
@@ -1671,6 +1680,207 @@ extension MiniTownEngine {
             ctx.addLine(to: CGPoint(x: bookX - dir * (1.2 - pageTurn * 2.2), y: bookY + 1.5))
             ctx.strokePath()
         }
+    }
+
+    /// 居酒屋（和風ひさし・赤ちょうちん・紺色の暖簾・格子窓越しのカウンター客）
+    private func drawIzakayaFront(
+        _ b: TownBuilding,
+        inShopCount: Int,
+        isOpen: Bool,
+        shopLeft: CGFloat,
+        shopW: CGFloat,
+        in ctx: CGContext,
+        alpha: CGFloat,
+        lighting: TownLighting
+    ) {
+        let doorCenterX = b.x + b.shopDoorOffset
+        let doorW: CGFloat = 7.4
+        let doorH: CGFloat = 13.5
+        let winLeft = shopLeft + 0.8
+        let winW = max(16, (doorCenterX - doorW * 0.5) - winLeft - 2.6)
+        let winH: CGFloat = 11.8
+        let winY: CGFloat = 2.2
+        let winRect = CGRect(x: winLeft, y: winY, width: winW, height: winH)
+
+        ctx.saveGState()
+        ctx.setLineCap(.round)
+        ctx.setLineJoin(.round)
+
+        if isOpen {
+            // 温かい琥珀色の灯りが店先に漏れる
+            let warmGlow = max(0.55, lighting.windowLightAlpha)
+            if let grad = CGGradient(
+                colorsSpace: CGColorSpaceCreateDeviceRGB(),
+                colors: [
+                    NSColor(calibratedRed: 1.0, green: 0.74, blue: 0.36, alpha: 0.28 * warmGlow * alpha).cgColor,
+                    NSColor(calibratedRed: 1.0, green: 0.66, blue: 0.28, alpha: 0).cgColor
+                ] as CFArray,
+                locations: [0, 1]
+            ) {
+                let glowC = CGPoint(x: winLeft + winW * 0.5, y: winY + winH * 0.5)
+                ctx.drawRadialGradient(grad, startCenter: glowC, startRadius: 2, endCenter: glowC, endRadius: winW * 0.95, options: [])
+            }
+
+            // すりガラス風の温かい格子窓ベース
+            ctx.setFillColor(NSColor(calibratedRed: 1.0, green: 0.78, blue: 0.42, alpha: (0.56 + 0.38 * warmGlow) * alpha).cgColor)
+            ctx.fill(winRect)
+
+            // 窓の中のカウンター＋グラスを傾けるシルエット
+            ctx.saveGState()
+            ctx.clip(to: winRect)
+            let counterY = winY + 3.6
+            ctx.setFillColor(NSColor(calibratedRed: 0.32, green: 0.19, blue: 0.11, alpha: alpha * 0.86).cgColor)
+            ctx.fill(CGRect(x: winLeft, y: counterY - 1.0, width: winW, height: 1.1))
+
+            let totalGuests = min(2, b.shopResidentGuests + inShopCount)
+            let silColor = NSColor(calibratedRed: 0.20, green: 0.12, blue: 0.09, alpha: alpha * 0.86).cgColor
+            let mugColor = NSColor(calibratedRed: 1.0, green: 0.88, blue: 0.42, alpha: alpha * 0.95).cgColor
+            let phase = b.shopCafePhase
+
+            if totalGuests >= 1 {
+                let gx = winLeft + winW * (totalGuests >= 2 ? 0.30 : 0.48)
+                let drink = max(0, sin(phase * 0.78) - 0.50) / 0.50
+                let nod = totalGuests >= 2 ? max(0, sin(phase * 3.1)) * 0.55 : 0
+                drawCafeGuest(
+                    seatX: gx, tableTopY: counterY, winBottomY: winY,
+                    facing: 1, sip: drink, nod: nod,
+                    phase: phase, silColor: silColor, cupColor: mugColor, alpha: alpha, in: ctx
+                )
+            }
+            if totalGuests >= 2 && winW >= 20 {
+                let gx = winLeft + winW * 0.72
+                let drink = max(0, sin(phase * 0.74 + 2.4) - 0.54) / 0.46
+                let nod = max(0, sin(phase * 3.1 + .pi)) * 0.55
+                drawCafeGuest(
+                    seatX: gx, tableTopY: counterY, winBottomY: winY,
+                    facing: -1, sip: drink, nod: nod,
+                    phase: phase + 1.5, silColor: silColor, cupColor: mugColor, alpha: alpha, in: ctx
+                )
+            }
+
+            // 居酒屋らしい細い木製縦格子
+            ctx.setStrokeColor(NSColor(calibratedRed: 0.26, green: 0.16, blue: 0.10, alpha: alpha * 0.62).cgColor)
+            ctx.setLineWidth(0.7)
+            var gx = winLeft + 3.5
+            while gx < winLeft + winW - 2.0 {
+                ctx.beginPath()
+                ctx.move(to: CGPoint(x: gx, y: winY))
+                ctx.addLine(to: CGPoint(x: gx, y: winY + winH))
+                ctx.strokePath()
+                gx += 4.2
+            }
+            ctx.restoreGState()
+        } else {
+            // 昼・朝は休業中（暗い格子戸）
+            ctx.setFillColor(NSColor(calibratedRed: 0.12, green: 0.13, blue: 0.18, alpha: alpha * 0.88).cgColor)
+            ctx.fill(winRect)
+            ctx.setStrokeColor(NSColor(calibratedRed: 0.22, green: 0.18, blue: 0.15, alpha: alpha * 0.7).cgColor)
+            ctx.setLineWidth(0.65)
+            var gx = winLeft + 3.5
+            while gx < winLeft + winW - 2.0 {
+                ctx.beginPath()
+                ctx.move(to: CGPoint(x: gx, y: winY))
+                ctx.addLine(to: CGPoint(x: gx, y: winY + winH))
+                ctx.strokePath()
+                gx += 4.2
+            }
+        }
+
+        // 木枠
+        ctx.setStrokeColor(NSColor(calibratedRed: 0.24, green: 0.15, blue: 0.10, alpha: alpha * 0.92).cgColor)
+        ctx.setLineWidth(0.95)
+        ctx.stroke(winRect)
+
+        // 引き戸（営業中の出入り時に温かい光が漏れる）
+        let doorRect = CGRect(x: doorCenterX - doorW * 0.5, y: 0.5, width: doorW, height: doorH)
+        ctx.setFillColor(NSColor(calibratedRed: 0.22, green: 0.15, blue: 0.10, alpha: alpha * 0.95).cgColor)
+        ctx.fill(doorRect)
+        if isOpen && b.shopDoorOpen > 0.04 {
+            let openW = (doorW - 1.2) * b.shopDoorOpen
+            ctx.setFillColor(NSColor(calibratedRed: 1.0, green: 0.80, blue: 0.44, alpha: (0.68 + 0.28 * b.shopDoorOpen) * alpha).cgColor)
+            ctx.fill(CGRect(x: doorRect.minX + 0.6, y: 1.0, width: openW, height: doorH - 1.2))
+        } else {
+            let paneColor = isOpen
+                ? NSColor(calibratedRed: 1.0, green: 0.78, blue: 0.42, alpha: 0.55 * alpha)
+                : NSColor(calibratedRed: 0.11, green: 0.13, blue: 0.18, alpha: 0.82 * alpha)
+            ctx.setFillColor(paneColor.cgColor)
+            ctx.fill(CGRect(x: doorCenterX - 2.0, y: 6.5, width: 4.0, height: 5.5))
+        }
+
+        // 営業中のみ：入口に紺色の3分割暖簾（風でわずかに揺れる）
+        if isOpen {
+            let norenTop = doorH + 0.2
+            let norenH: CGFloat = 4.6 * (1.0 - b.shopDoorOpen * 0.35)
+            let sway = sin(clock * 2.4 + b.shopCafePhase) * 0.6 + windNow * 1.4
+            let flaps = 3
+            let flapW = (doorW + 0.6) / CGFloat(flaps)
+            ctx.setFillColor(NSColor(calibratedRed: 0.12, green: 0.20, blue: 0.38, alpha: alpha * 0.94).cgColor)
+            for f in 0..<flaps {
+                let fx = doorRect.minX - 0.3 + CGFloat(f) * flapW + 0.3
+                let w = flapW - 0.6
+                let p = CGMutablePath()
+                p.move(to: CGPoint(x: fx, y: norenTop))
+                p.addLine(to: CGPoint(x: fx + w, y: norenTop))
+                p.addLine(to: CGPoint(x: fx + w + sway, y: norenTop - norenH))
+                p.addLine(to: CGPoint(x: fx + sway, y: norenTop - norenH))
+                p.closeSubpath()
+                ctx.addPath(p)
+                ctx.fillPath()
+            }
+        }
+
+        // 和風のシンプルな濃い木目ひさし
+        let eave = CGMutablePath()
+        eave.move(to: CGPoint(x: shopLeft - 1.2, y: 14.5))
+        eave.addLine(to: CGPoint(x: shopLeft + shopW + 1.2, y: 14.5))
+        eave.addLine(to: CGPoint(x: shopLeft + shopW + 0.4, y: 17.8))
+        eave.addLine(to: CGPoint(x: shopLeft - 0.4, y: 17.8))
+        eave.closeSubpath()
+        ctx.addPath(eave)
+        ctx.setFillColor(NSColor(calibratedRed: 0.18, green: 0.13, blue: 0.11, alpha: alpha * 0.96).cgColor)
+        ctx.fillPath()
+
+        // 軒先の赤ちょうちん（営業中は温かい赤い光暈をまとって風で揺れる！）
+        let lanternAnchor = CGPoint(x: shopLeft + 1.2, y: 14.4)
+        let lSway = sin(clock * 2.1 + b.shopCafePhase) * 0.55 + windNow * 1.2
+        let lanternCenter = CGPoint(x: lanternAnchor.x + lSway, y: lanternAnchor.y - 3.0)
+
+        if isOpen {
+            if let lGrad = CGGradient(
+                colorsSpace: CGColorSpaceCreateDeviceRGB(),
+                colors: [
+                    NSColor(calibratedRed: 1.0, green: 0.28, blue: 0.18, alpha: 0.42 * alpha).cgColor,
+                    NSColor(calibratedRed: 1.0, green: 0.24, blue: 0.14, alpha: 0.12 * alpha).cgColor,
+                    NSColor(calibratedRed: 1.0, green: 0.20, blue: 0.10, alpha: 0.0).cgColor
+                ] as CFArray,
+                locations: [0.0, 0.45, 1.0]
+            ) {
+                ctx.drawRadialGradient(lGrad, startCenter: lanternCenter, startRadius: 1.0, endCenter: lanternCenter, endRadius: 15.0, options: [])
+            }
+        }
+
+        // 提灯の吊り紐
+        ctx.setStrokeColor(NSColor(calibratedWhite: 0.18, alpha: alpha * 0.85).cgColor)
+        ctx.setLineWidth(0.6)
+        ctx.beginPath()
+        ctx.move(to: lanternAnchor)
+        ctx.addLine(to: CGPoint(x: lanternCenter.x, y: lanternCenter.y + 2.2))
+        ctx.strokePath()
+
+        // 提灯本体（縦長楕円）
+        let lanternRect = CGRect(x: lanternCenter.x - 1.9, y: lanternCenter.y - 2.5, width: 3.8, height: 5.0)
+        let lanternFill = isOpen
+            ? NSColor(calibratedRed: 0.96, green: 0.22, blue: 0.16, alpha: alpha * 0.96)
+            : NSColor(calibratedRed: 0.46, green: 0.16, blue: 0.14, alpha: alpha * 0.80)
+        ctx.setFillColor(lanternFill.cgColor)
+        ctx.fillEllipse(in: lanternRect)
+
+        // 上下の黒いキャップ
+        ctx.setFillColor(NSColor(calibratedWhite: 0.10, alpha: alpha * 0.92).cgColor)
+        ctx.fill(CGRect(x: lanternCenter.x - 1.1, y: lanternCenter.y + 2.1, width: 2.2, height: 0.8))
+        ctx.fill(CGRect(x: lanternCenter.x - 1.1, y: lanternCenter.y - 2.9, width: 2.2, height: 0.8))
+
+        ctx.restoreGState()
     }
 
     private func drawCyclist(
