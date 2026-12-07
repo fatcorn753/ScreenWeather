@@ -36,10 +36,6 @@ enum WeatherType: String, CaseIterable, Identifiable {
     var isSnowy: Bool {
         self == .snow || self == .blizzard
     }
-
-    var hasFallingPetalsOrLeaves: Bool {
-        self == .sakura || self == .autumn
-    }
 }
 
 enum TownTimeMode: String, CaseIterable, Identifiable {
@@ -52,12 +48,6 @@ enum TownTimeMode: String, CaseIterable, Identifiable {
     case lateNight = "深夜"
 
     var id: String { rawValue }
-}
-
-enum FocusPhase: String {
-    case idle = "待機中"
-    case focus = "集中中"
-    case breakTime = "休憩中"
 }
 
 @MainActor
@@ -73,14 +63,10 @@ final class WeatherState: ObservableObject {
         static let umbrella = "sw.umbrella"
         static let glassDrops = "sw.glassDrops"
         static let lightMode = "sw.lightMode"
-        static let autoLite = "sw.autoLiteLowPower"
-        static let townChat = "sw.townChat"
-        static let townDogs = "sw.townDogs"
-        static let townSeasonal = "sw.townSeasonal"
-        static let townCelestial = "sw.townCelestial"
+        static let hideInFullscreen = "sw.hideInFullscreen"
         static let town = "sw.town"
         static let townTimeMode = "sw.townTimeMode"
-        static let snowAccumulation = "sw.snowAccumulation"
+        static let townCelestial = "sw.townCelestial"
         static let liveWeatherSync = "sw.liveWeatherSync"
     }
 
@@ -128,32 +114,14 @@ final class WeatherState: ObservableObject {
         didSet { if !isInitializing { defaults.set(glassDropsEnabled, forKey: Keys.glassDrops) } }
     }
 
-    /// 軽量モード: 30fps・粒子数半減・窓ガラスの水滴オフ・ウィンドウ走査を間引き(GPU/CPU 負荷を下げる)
+    /// 軽量モード（低電力モード時は常に自動で軽量化される）
     @Published var lightModeEnabled: Bool = false {
         didSet { if !isInitializing { defaults.set(lightModeEnabled, forKey: Keys.lightMode) } }
     }
 
-    /// 低電力モードのときは自動で軽量モードにする
-    @Published var autoLiteOnLowPower: Bool = true {
-        didSet { if !isInitializing { defaults.set(autoLiteOnLowPower, forKey: Keys.autoLite) } }
-    }
-
-    @Published var townChatEnabled: Bool = true {
-        didSet { if !isInitializing { defaults.set(townChatEnabled, forKey: Keys.townChat) } }
-    }
-
-    @Published var townDogsEnabled: Bool = true {
-        didSet { if !isInitializing { defaults.set(townDogsEnabled, forKey: Keys.townDogs) } }
-    }
-
-    /// 季節の行動(落ち葉掃き・お花見)
-    @Published var townSeasonalEnabled: Bool = true {
-        didSet { if !isInitializing { defaults.set(townSeasonalEnabled, forKey: Keys.townSeasonal) } }
-    }
-
-    /// 太陽と月の表示
-    @Published var townCelestialEnabled: Bool = true {
-        didSet { if !isInitializing { defaults.set(townCelestialEnabled, forKey: Keys.townCelestial) } }
+    /// フルスクリーンアプリが前面のときは自動でフェードアウトして隠す
+    @Published var hideInFullscreen: Bool = true {
+        didSet { if !isInitializing { defaults.set(hideInFullscreen, forKey: Keys.hideInFullscreen) } }
     }
 
     @Published var townEnabled: Bool = true {
@@ -164,8 +132,8 @@ final class WeatherState: ObservableObject {
         didSet { if !isInitializing { defaults.set(townTimeMode.rawValue, forKey: Keys.townTimeMode) } }
     }
 
-    @Published var snowAccumulationEnabled: Bool = true {
-        didSet { if !isInitializing { defaults.set(snowAccumulationEnabled, forKey: Keys.snowAccumulation) } }
+    @Published var townCelestialEnabled: Bool = true {
+        didSet { if !isInitializing { defaults.set(townCelestialEnabled, forKey: Keys.townCelestial) } }
     }
 
     @Published var liveWeatherSyncEnabled: Bool = false {
@@ -175,11 +143,6 @@ final class WeatherState: ObservableObject {
     @Published var liveWeatherStatus: String = ""
     @Published var launchAtLogin: Bool = false
     @Published var launchAtLoginMessage: String = ""
-
-    // Pomodoro / Focus timer state
-    @Published var focusPhase: FocusPhase = .idle
-    @Published var focusRemainingSeconds: Int = 25 * 60
-    @Published var focusRunning: Bool = false
 
     // One-shot trigger events
     let lightningTrigger = PassthroughSubject<Void, Never>()
@@ -225,20 +188,8 @@ final class WeatherState: ObservableObject {
         if defaults.object(forKey: Keys.lightMode) != nil {
             lightModeEnabled = defaults.bool(forKey: Keys.lightMode)
         }
-        if defaults.object(forKey: Keys.autoLite) != nil {
-            autoLiteOnLowPower = defaults.bool(forKey: Keys.autoLite)
-        }
-        if defaults.object(forKey: Keys.townChat) != nil {
-            townChatEnabled = defaults.bool(forKey: Keys.townChat)
-        }
-        if defaults.object(forKey: Keys.townDogs) != nil {
-            townDogsEnabled = defaults.bool(forKey: Keys.townDogs)
-        }
-        if defaults.object(forKey: Keys.townSeasonal) != nil {
-            townSeasonalEnabled = defaults.bool(forKey: Keys.townSeasonal)
-        }
-        if defaults.object(forKey: Keys.townCelestial) != nil {
-            townCelestialEnabled = defaults.bool(forKey: Keys.townCelestial)
+        if defaults.object(forKey: Keys.hideInFullscreen) != nil {
+            hideInFullscreen = defaults.bool(forKey: Keys.hideInFullscreen)
         }
         if defaults.object(forKey: Keys.town) != nil {
             townEnabled = defaults.bool(forKey: Keys.town)
@@ -246,8 +197,8 @@ final class WeatherState: ObservableObject {
         if let rawMode = defaults.string(forKey: Keys.townTimeMode), let mode = TownTimeMode(rawValue: rawMode) {
             townTimeMode = mode
         }
-        if defaults.object(forKey: Keys.snowAccumulation) != nil {
-            snowAccumulationEnabled = defaults.bool(forKey: Keys.snowAccumulation)
+        if defaults.object(forKey: Keys.townCelestial) != nil {
+            townCelestialEnabled = defaults.bool(forKey: Keys.townCelestial)
         }
         if defaults.object(forKey: Keys.liveWeatherSync) != nil {
             liveWeatherSyncEnabled = defaults.bool(forKey: Keys.liveWeatherSync)
@@ -258,7 +209,6 @@ final class WeatherState: ObservableObject {
         if disableLiveSync && liveWeatherSyncEnabled {
             liveWeatherSyncEnabled = false
         }
-        // 同じ天気を押し直しても、調整済みの強さ・風向きは保つ
         if type == weather { return }
         weather = type
         switch type {
@@ -297,12 +247,6 @@ final class WeatherState: ObservableObject {
         } else {
             weather = .off
         }
-    }
-
-    var focusTimeFormatted: String {
-        let m = focusRemainingSeconds / 60
-        let s = focusRemainingSeconds % 60
-        return String(format: "%02d:%02d", m, s)
     }
 
     func refreshLaunchAtLoginStatus() {

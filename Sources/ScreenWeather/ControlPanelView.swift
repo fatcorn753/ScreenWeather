@@ -3,364 +3,392 @@ import SwiftUI
 struct ControlPanelView: View {
     @ObservedObject var state: WeatherState
     let onRefreshLiveWeather: () -> Void
-    let onToggleFocusTimer: () -> Void
-    let onSkipFocusPhase: () -> Void
-    let onResetFocusTimer: () -> Void
     let onQuit: () -> Void
 
-    @AppStorage("sw.ui.showTownDetail") private var showTownDetail = false
-    @AppStorage("sw.ui.showBehavior") private var showBehavior = false
-    @AppStorage("sw.ui.showPerformance") private var showPerformance = false
-
     private var effectiveLiteNow: Bool {
-        state.lightModeEnabled || (state.autoLiteOnLowPower && ProcessInfo.processInfo.isLowPowerModeEnabled)
+        state.lightModeEnabled || ProcessInfo.processInfo.isLowPowerModeEnabled
     }
 
-    private let columns = Array(repeating: GridItem(.flexible(), spacing: 6), count: 3)
+    private let weatherColumns = Array(repeating: GridItem(.flexible(), spacing: 6), count: 3)
+    private let toggleColumns = Array(repeating: GridItem(.flexible(), spacing: 6), count: 4)
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             // Header
-            HStack {
-                Label("ScreenWeather", systemImage: state.weather.symbolName)
-                    .font(.headline)
+            HStack(spacing: 8) {
+                Image(systemName: state.weather.symbolName)
+                    .font(.system(size: 14, weight: .semibold))
+                    .foregroundStyle(.primary)
+                Text("ScreenWeather")
+                    .font(.system(size: 13, weight: .semibold))
                 Spacer()
-                Text(state.weather.rawValue)
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                    .padding(.horizontal, 8)
-                    .padding(.vertical, 3)
-                    .background(.quaternary, in: Capsule())
+                if state.liveWeatherSyncEnabled && !state.liveWeatherStatus.isEmpty {
+                    Text(state.liveWeatherStatus)
+                        .font(.system(size: 10))
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                    Button {
+                        onRefreshLiveWeather()
+                    } label: {
+                        Image(systemName: "arrow.clockwise")
+                            .font(.system(size: 10, weight: .medium))
+                            .foregroundStyle(.secondary)
+                    }
+                    .buttonStyle(.plain)
+                    .help("現在の天気を再取得")
+                }
                 Button {
                     state.toggleOnOff()
                 } label: {
                     Image(systemName: "power")
                         .font(.system(size: 12, weight: .semibold))
-                        .foregroundStyle(state.weather == .off ? Color.secondary : Color.accentColor)
+                        .foregroundStyle(state.weather == .off ? Color.secondary : Color.primary)
+                        .padding(5)
+                        .background(
+                            Circle()
+                                .fill(state.weather == .off ? Color.primary.opacity(0.05) : Color.primary.opacity(0.16))
+                        )
                 }
                 .buttonStyle(.plain)
-                .help(state.weather == .off ? "天候をオンにする（⌘⇧W）" : "天候をオフにする（⌘⇧W）")
+                .help(state.weather == .off ? "天候をオン（⌘⇧W）" : "天候をオフ（⌘⇧W）")
             }
 
-            // 3x3 Weather selector grid
-            LazyVGrid(columns: columns, spacing: 6) {
+            // 3x3 Monochrome Weather Grid
+            LazyVGrid(columns: weatherColumns, spacing: 6) {
                 ForEach(WeatherType.allCases) { type in
+                    let isSelected = state.weather == type
                     Button {
                         state.applyPreset(type)
                     } label: {
-                        HStack(spacing: 5) {
+                        VStack(spacing: 4) {
                             Image(systemName: type.symbolName)
-                                .font(.system(size: 12, weight: .medium))
-                                .frame(width: 15)
+                                .font(.system(size: 15, weight: isSelected ? .semibold : .regular))
+                                .frame(height: 18)
                             Text(type.rawValue)
-                                .font(.system(size: 11, weight: .medium))
+                                .font(.system(size: 10, weight: isSelected ? .semibold : .regular))
                                 .lineLimit(1)
                         }
+                        .foregroundStyle(isSelected ? Color.primary : Color.secondary)
                         .frame(maxWidth: .infinity)
-                        .padding(.vertical, 7)
-                        .padding(.horizontal, 4)
+                        .padding(.vertical, 8)
                         .background(
                             RoundedRectangle(cornerRadius: 8)
-                                .fill(state.weather == type ? Color.accentColor.opacity(0.22) : Color.primary.opacity(0.05))
+                                .fill(isSelected ? Color.primary.opacity(0.16) : Color.primary.opacity(0.04))
                         )
                         .overlay(
                             RoundedRectangle(cornerRadius: 8)
-                                .strokeBorder(state.weather == type ? Color.accentColor : Color.clear, lineWidth: 1.5)
+                                .strokeBorder(isSelected ? Color.primary.opacity(0.55) : Color.primary.opacity(0.08), lineWidth: isSelected ? 1.2 : 0.6)
                         )
                     }
                     .buttonStyle(.plain)
                 }
             }
 
-            // Live weather sync row
-            VStack(alignment: .leading, spacing: 4) {
-                HStack {
-                    Toggle("現在地の実際の天気と連動", isOn: $state.liveWeatherSyncEnabled)
-                        .toggleStyle(.switch)
-                        .controlSize(.small)
-                    if state.liveWeatherSyncEnabled {
-                        Spacer()
-                        Button {
-                            onRefreshLiveWeather()
-                        } label: {
-                            Image(systemName: "arrow.clockwise")
-                                .font(.caption)
-                        }
-                        .buttonStyle(.plain)
-                        .help("今すぐ更新")
-                    }
-                }
-                if state.liveWeatherSyncEnabled && !state.liveWeatherStatus.isEmpty {
-                    Text(state.liveWeatherStatus)
-                        .font(.caption2)
-                        .foregroundStyle(.secondary)
-                        .padding(.leading, 2)
-                }
-            }
-
-            Divider()
-
-            // Sliders（風向きは街の煙・洗濯物、透明度は街にも効くので天候オフでも使える）
-            VStack(spacing: 8) {
-                sliderRow(
-                    title: "強さ",
-                    icon: "gauge.with.dots.needle.67percent",
+            // Minimal icon-led sliders (no text labels needed)
+            VStack(spacing: 7) {
+                compactSlider(
+                    symbol: "dial.medium",
+                    help: "強さ",
                     valueText: "\(Int(state.intensity * 100))%",
                     value: $state.intensity,
                     range: 0.1...1.0
                 )
                 .disabled(state.weather == .off)
-                .opacity(state.weather == .off ? 0.45 : 1.0)
+                .opacity(state.weather == .off ? 0.35 : 1.0)
 
-                sliderRow(
-                    title: "風向き",
-                    icon: "wind",
-                    valueText: windLabel,
+                compactSlider(
+                    symbol: "wind",
+                    help: "風向き",
+                    valueText: windShortLabel,
                     value: $state.wind,
                     range: -1.0...1.0
                 )
 
-                sliderRow(
-                    title: "透明度",
-                    icon: "circle.lefthalf.filled",
+                compactSlider(
+                    symbol: "circle.lefthalf.filled",
+                    help: "透明度",
                     valueText: "\(Int(state.opacity * 100))%",
                     value: $state.opacity,
                     range: 0.2...1.0
                 )
             }
+            .tint(.primary)
 
-            Divider()
-
-            // 街
-            VStack(alignment: .leading, spacing: 7) {
-                switchRow("画面下部の街と人々", isOn: $state.townEnabled)
-
-                if state.townEnabled {
-                    Picker("時間帯", selection: $state.townTimeMode) {
-                        ForEach(TownTimeMode.allCases) { mode in
-                            Text(mode.rawValue).tag(mode)
+            // Monochrome Time-of-Day pictogram bar (when town is enabled)
+            if state.townEnabled {
+                HStack(spacing: 4) {
+                    ForEach(TownTimeMode.allCases) { mode in
+                        let selected = state.townTimeMode == mode
+                        Button {
+                            state.townTimeMode = mode
+                        } label: {
+                            VStack(spacing: 2) {
+                                Image(systemName: timeSymbol(for: mode))
+                                    .font(.system(size: 11, weight: selected ? .semibold : .regular))
+                                Text(mode.rawValue)
+                                    .font(.system(size: 8.5, weight: selected ? .semibold : .regular))
+                            }
+                            .foregroundStyle(selected ? Color.primary : Color.secondary)
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 5)
+                            .background(
+                                RoundedRectangle(cornerRadius: 6)
+                                    .fill(selected ? Color.primary.opacity(0.16) : Color.primary.opacity(0.03))
+                            )
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 6)
+                                    .strokeBorder(selected ? Color.primary.opacity(0.48) : Color.clear, lineWidth: 1)
+                            )
                         }
-                    }
-                    .pickerStyle(.segmented)
-                    .labelsHidden()
-                    .controlSize(.small)
-
-                    DisclosureGroup(isExpanded: $showTownDetail) {
-                        VStack(alignment: .leading, spacing: 6) {
-                            switchRow("立ち話・電停での乗り降り", isOn: $state.townChatEnabled)
-                            switchRow("犬の散歩", isOn: $state.townDogsEnabled)
-                            switchRow("季節の行動（お花見・落ち葉掃き）", isOn: $state.townSeasonalEnabled)
-                            switchRow("太陽と月を表示", isOn: $state.townCelestialEnabled)
-                        }
-                        .padding(.top, 4)
-                    } label: {
-                        Text("街の暮らし")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
+                        .buttonStyle(.plain)
+                        .help(timeHelp(for: mode))
                     }
                 }
             }
 
             Divider()
+                .opacity(0.5)
 
-            // 動作
-            DisclosureGroup(isExpanded: $showBehavior) {
-                VStack(alignment: .leading, spacing: 6) {
-                    switchRow("マウスカーソルに反応（傘をさす）", isOn: Binding(
+            // 4x2 Monochrome Pictogram Toggle Tiles (visual-first, zero text clutter)
+            LazyVGrid(columns: toggleColumns, spacing: 6) {
+                pictogramTile(
+                    symbol: "building.2",
+                    caption: "街",
+                    help: "画面下部の街と人々を表示",
+                    isOn: $state.townEnabled
+                )
+
+                pictogramTile(
+                    symbol: "sun.horizon",
+                    caption: "太陽・月",
+                    help: "太陽と月を表示",
+                    isOn: $state.townCelestialEnabled,
+                    disabled: !state.townEnabled
+                )
+
+                pictogramTile(
+                    symbol: "umbrella",
+                    caption: "傘",
+                    help: "マウスに傘をさす・カーソル反応",
+                    isOn: Binding(
                         get: { state.umbrellaEnabled || state.mouseInteractionEnabled },
                         set: {
                             state.umbrellaEnabled = $0
                             state.mouseInteractionEnabled = $0
                         }
-                    ))
-                    switchRow("ウィンドウ上端に当たる・積もる", isOn: $state.windowInteractionEnabled)
-                    switchRow("雪を積もらせる", isOn: $state.snowAccumulationEnabled)
-                    if state.weather.isRainy {
-                        switchRow("窓ガラスの水滴", isOn: $state.glassDropsEnabled, disabled: effectiveLiteNow,
-                                  note: effectiveLiteNow ? "軽量モード中はオフになります" : nil)
-                    }
-                }
-                .padding(.top, 4)
-            } label: {
-                Text("動作")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
+                    )
+                )
+
+                pictogramTile(
+                    symbol: "macwindow",
+                    caption: "窓反応",
+                    help: "他アプリのウィンドウ上端に雨や雪が当たる・積もる",
+                    isOn: $state.windowInteractionEnabled
+                )
+
+                pictogramTile(
+                    symbol: "drop",
+                    caption: "水滴",
+                    help: effectiveLiteNow ? "軽量モード中はオフ" : "雨天時に画面手前のガラスに水滴がつく",
+                    isOn: $state.glassDropsEnabled,
+                    disabled: effectiveLiteNow
+                )
+
+                pictogramTile(
+                    symbol: "rectangle.inset.filled",
+                    caption: "全画面隠",
+                    help: "フルスクリーンアプリが前面のときは自動で隠す",
+                    isOn: $state.hideInFullscreen
+                )
+
+                pictogramTile(
+                    symbol: "location",
+                    caption: "実天気",
+                    help: "現在地の実際の天気と自動連動",
+                    isOn: $state.liveWeatherSyncEnabled
+                )
+
+                pictogramTile(
+                    symbol: "bolt.slash",
+                    caption: "軽量",
+                    help: "軽量モード（30fps・粒子半減。低電力モード時は自動有効）",
+                    isOn: $state.lightModeEnabled
+                )
             }
 
-            // パフォーマンス
-            DisclosureGroup(isExpanded: $showPerformance) {
-                VStack(alignment: .leading, spacing: 6) {
-                    switchRow("軽量モード", isOn: $state.lightModeEnabled,
-                              note: "30fps・雨や雪などの粒子を半分に。人や車は減らしません")
-                    switchRow("低電力モードのとき自動で軽量化", isOn: $state.autoLiteOnLowPower)
-                }
-                .padding(.top, 4)
-            } label: {
-                Text("パフォーマンス")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-            }
-
-            // Quick actions
-            HStack(spacing: 8) {
+            // Contextual one-shot action + footer icons
+            HStack(spacing: 6) {
                 if state.weather == .thunderstorm || state.weather == .rain {
-                    Button {
+                    actionChip(symbol: "bolt.fill", title: "雷", help: "今すぐ雷を落とす") {
                         state.lightningTrigger.send()
-                    } label: {
-                        Label("雷を落とす", systemImage: "bolt.fill")
-                            .frame(maxWidth: .infinity)
                     }
-                    .buttonStyle(.bordered)
-                    .controlSize(.small)
                 }
-
                 if state.weather == .meteor {
-                    Button {
+                    actionChip(symbol: "sparkles", title: "流れ星", help: "今すぐ流れ星を流す") {
                         state.meteorTrigger.send()
-                    } label: {
-                        Label("流れ星を流す", systemImage: "sparkles")
-                            .frame(maxWidth: .infinity)
                     }
-                    .buttonStyle(.bordered)
-                    .controlSize(.small)
                 }
-
                 if state.weather.isSnowy {
-                    Button {
+                    actionChip(symbol: "sun.max", title: "溶かす", help: "積もった雪を溶かす") {
                         state.clearSnowTrigger.send()
-                    } label: {
-                        Label("雪を溶かす", systemImage: "sun.max.fill")
-                            .frame(maxWidth: .infinity)
                     }
-                    .buttonStyle(.bordered)
-                    .controlSize(.small)
                 }
-            }
 
-            Divider()
+                Spacer()
 
-            // Pomodoro / Focus Timer section
-            VStack(alignment: .leading, spacing: 6) {
-                HStack {
-                    Label("集中タイマー", systemImage: "timer")
-                        .font(.caption)
+                // Launch at login compact monochrome icon toggle
+                Button {
+                    state.setLaunchAtLogin(!state.launchAtLogin)
+                } label: {
+                    Image(systemName: state.launchAtLogin ? "checkmark.circle.fill" : "circle.dashed")
+                        .font(.system(size: 11))
+                    Text("自動起動")
+                        .font(.system(size: 10))
+                }
+                .buttonStyle(.plain)
+                .foregroundStyle(state.launchAtLogin ? Color.primary : Color.secondary)
+                .help("Mac ログイン時に自動で起動")
+
+                Text("⌘⇧W")
+                    .font(.system(size: 9.5, design: .monospaced))
+                    .foregroundStyle(.tertiary)
+                    .padding(.leading, 2)
+
+                Button {
+                    onQuit()
+                } label: {
+                    Image(systemName: "xmark.circle")
+                        .font(.system(size: 12))
                         .foregroundStyle(.secondary)
-                    Spacer()
-                    Text(state.focusPhase.rawValue)
-                        .font(.caption2)
-                        .foregroundStyle(state.focusPhase == .breakTime ? .green : .secondary)
-                    Text(state.focusTimeFormatted)
-                        .font(.system(.caption, design: .monospaced).weight(.semibold))
                 }
-
-                HStack(spacing: 6) {
-                    Button {
-                        onToggleFocusTimer()
-                    } label: {
-                        Label(state.focusRunning ? "一時停止" : "開始", systemImage: state.focusRunning ? "pause.fill" : "play.fill")
-                            .frame(maxWidth: .infinity)
-                    }
-                    .buttonStyle(.borderedProminent)
-                    .controlSize(.small)
-
-                    Button {
-                        onSkipFocusPhase()
-                    } label: {
-                        Image(systemName: "forward.end.fill")
-                    }
-                    .buttonStyle(.bordered)
-                    .controlSize(.small)
-                    .help("休憩／集中を切り替え")
-
-                    Button {
-                        onResetFocusTimer()
-                    } label: {
-                        Image(systemName: "arrow.counterclockwise")
-                    }
-                    .buttonStyle(.bordered)
-                    .controlSize(.small)
-                    .help("リセット")
-                }
+                .buttonStyle(.plain)
+                .help("ScreenWeather を終了")
             }
-
-            Divider()
-
-            // System settings & Footer
-            Toggle("ログイン時に自動起動", isOn: Binding(
-                get: { state.launchAtLogin },
-                set: { state.setLaunchAtLogin($0) }
-            ))
-            .toggleStyle(.switch)
-            .controlSize(.small)
 
             if !state.launchAtLoginMessage.isEmpty {
                 Text(state.launchAtLoginMessage)
                     .font(.caption2)
-                    .foregroundStyle(.orange)
+                    .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
             }
+        }
+        .padding(12)
+        .frame(width: 288)
+        .tint(.primary)
+    }
 
-            HStack {
-                Text("⌘⇧W でオン/オフ切替")
-                    .font(.caption2)
-                    .foregroundStyle(.tertiary)
-                Spacer()
-                Button("終了") {
-                    onQuit()
-                }
-                .buttonStyle(.plain)
-                .font(.caption)
-                .foregroundStyle(.secondary)
+    // MARK: - Subcomponents
+
+    private func pictogramTile(
+        symbol: String,
+        caption: String,
+        help: String,
+        isOn: Binding<Bool>,
+        disabled: Bool = false
+    ) -> some View {
+        let active = isOn.wrappedValue && !disabled
+        return Button {
+            isOn.wrappedValue.toggle()
+        } label: {
+            VStack(spacing: 4) {
+                Image(systemName: symbol)
+                    .font(.system(size: 14, weight: active ? .semibold : .regular))
+                    .frame(height: 17)
+                Text(caption)
+                    .font(.system(size: 9, weight: active ? .semibold : .regular))
+                    .lineLimit(1)
             }
+            .foregroundStyle(active ? Color.primary : Color.secondary.opacity(0.65))
+            .frame(maxWidth: .infinity)
+            .padding(.vertical, 8)
+            .background(
+                RoundedRectangle(cornerRadius: 8)
+                    .fill(active ? Color.primary.opacity(0.15) : Color.primary.opacity(0.03))
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: 8)
+                    .strokeBorder(active ? Color.primary.opacity(0.50) : Color.primary.opacity(0.08), lineWidth: active ? 1.1 : 0.6)
+            )
         }
-        .padding(14)
-        .frame(width: 320)
+        .buttonStyle(.plain)
+        .disabled(disabled)
+        .opacity(disabled ? 0.35 : 1.0)
+        .help(help)
     }
 
-    private var windLabel: String {
-        if abs(state.wind) < 0.06 {
-            return "無風"
-        } else if state.wind > 0 {
-            return "右 \(Int(state.wind * 100))%"
-        } else {
-            return "左 \(Int(abs(state.wind) * 100))%"
+    private func actionChip(symbol: String, title: String, help: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            HStack(spacing: 3) {
+                Image(systemName: symbol)
+                    .font(.system(size: 10, weight: .semibold))
+                Text(title)
+                    .font(.system(size: 10, weight: .medium))
+            }
+            .foregroundStyle(.primary)
+            .padding(.horizontal, 8)
+            .padding(.vertical, 4)
+            .background(
+                Capsule()
+                    .fill(Color.primary.opacity(0.10))
+            )
+            .overlay(
+                Capsule()
+                    .strokeBorder(Color.primary.opacity(0.25), lineWidth: 0.8)
+            )
         }
+        .buttonStyle(.plain)
+        .help(help)
     }
 
-    private func sliderRow(
-        title: String,
-        icon: String,
+    private func compactSlider(
+        symbol: String,
+        help: String,
         valueText: String,
         value: Binding<Double>,
         range: ClosedRange<Double>
     ) -> some View {
-        VStack(spacing: 3) {
-            HStack {
-                Label(title, systemImage: icon)
-                    .font(.caption)
-                Spacer()
-                Text(valueText)
-                    .font(.caption)
-                    .monospacedDigit()
-                    .foregroundStyle(.secondary)
-            }
+        HStack(spacing: 8) {
+            Image(systemName: symbol)
+                .font(.system(size: 11, weight: .medium))
+                .foregroundStyle(.secondary)
+                .frame(width: 16)
+                .help(help)
             Slider(value: value, in: range)
                 .controlSize(.small)
+            Text(valueText)
+                .font(.system(size: 10, design: .monospaced))
+                .foregroundStyle(.secondary)
+                .frame(width: 38, alignment: .trailing)
         }
     }
 
-    private func switchRow(_ title: String, isOn: Binding<Bool>, disabled: Bool = false, note: String? = nil) -> some View {
-        VStack(alignment: .leading, spacing: 2) {
-            Toggle(title, isOn: isOn)
-                .toggleStyle(.switch)
-                .controlSize(.small)
-                .disabled(disabled)
-            if let note {
-                Text(note)
-                    .font(.caption2)
-                    .foregroundStyle(.tertiary)
-                    .padding(.leading, 2)
-            }
+    private var windShortLabel: String {
+        if abs(state.wind) < 0.06 { return "0%" }
+        let pct = Int(abs(state.wind) * 100)
+        return state.wind > 0 ? "→\(pct)" : "←\(pct)"
+    }
+
+    private func timeSymbol(for mode: TownTimeMode) -> String {
+        switch mode {
+        case .world: return "clock.arrow.circlepath"
+        case .real: return "clock"
+        case .morning: return "sunrise"
+        case .day: return "sun.max"
+        case .evening: return "sunset"
+        case .night: return "moon"
+        case .lateNight: return "moon.zzz"
+        }
+    }
+
+    private func timeHelp(for mode: TownTimeMode) -> String {
+        switch mode {
+        case .world: return "独自時間（約10分で1日）"
+        case .real: return "現在の実時刻と連動"
+        case .morning: return "朝（通勤・通学ラッシュ）"
+        case .day: return "昼"
+        case .evening: return "夕方（帰宅ラッシュ）"
+        case .night: return "夜"
+        case .lateNight: return "深夜（カフェ・本屋閉店、終電）"
         }
     }
 }

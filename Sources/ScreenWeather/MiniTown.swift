@@ -371,9 +371,8 @@ final class MiniTownEngine {
         }
         smoothedDaylightRim += (targetRim - smoothedDaylightRim) * blend
         windNow = settings.wind
-        dogsVisible = settings.dogsEnabled
         celestialVisible = settings.celestialEnabled
-        let seasonalWeather: WeatherType = settings.seasonalEnabled ? settings.weather : .off
+        let seasonalWeather: WeatherType = settings.weather
 
         // 1. Update roof & tree snow accumulation / melting
         let isSnowing = settings.weather.isSnowy && settings.snowAccumulationEnabled
@@ -744,7 +743,7 @@ final class MiniTownEngine {
         }
 
         // 3.2. 立ち話の開始(すれ違う2人が低確率で向かい合う)
-        if settings.chatEnabled && people.filter({ $0.chatPartnerID != nil }).count < 4 {
+        if people.filter({ $0.chatPartnerID != nil }).count < 4 {
             outer: for i in 0..<people.count {
                 for j in (i + 1)..<max(i + 1, people.count) {
                     var a = people[i]

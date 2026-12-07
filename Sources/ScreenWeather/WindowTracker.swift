@@ -109,6 +109,45 @@ final class WindowTracker {
         return surfaces
     }
 
+    /// Returns true if a non-desktop application window currently covers the entire screen (e.g. fullscreen video or presentation).
+    func isFullscreenAppActive(on screen: NSScreen) -> Bool {
+        guard let primaryHeight = NSScreen.screens.first?.frame.height else { return false }
+        let screenFrame = screen.frame
+        let options: CGWindowListOption = [.optionOnScreenOnly, .excludeDesktopElements]
+        guard let infoList = CGWindowListCopyWindowInfo(options, kCGNullWindowID) as? [[String: Any]] else {
+            return false
+        }
+
+        for info in infoList {
+            guard let pid = info[kCGWindowOwnerPID as String] as? pid_t, pid != ownPID else { continue }
+            let layer = info[kCGWindowLayer as String] as? Int ?? -1
+            guard layer == 0 else { continue }
+            let owner = info[kCGWindowOwnerName as String] as? String ?? ""
+            if owner == "Window Server" || owner == "Dock" || owner == "Finder" { continue }
+            let alpha = info[kCGWindowAlpha as String] as? Double ?? 1.0
+            guard alpha > 0.5 else { continue }
+
+            guard let boundsDict = info[kCGWindowBounds as String] as? [String: Any],
+                  let cgRect = CGRect(dictionaryRepresentation: boundsDict as CFDictionary) else { continue }
+
+            let appKitRect = CGRect(
+                x: cgRect.origin.x,
+                y: primaryHeight - cgRect.origin.y - cgRect.height,
+                width: cgRect.width,
+                height: cgRect.height
+            )
+
+            // Covers full width and full height of this display (including menu bar area)
+            if abs(appKitRect.origin.x - screenFrame.origin.x) <= 2,
+               abs(appKitRect.origin.y - screenFrame.origin.y) <= 2,
+               appKitRect.width >= screenFrame.width - 2,
+               appKitRect.height >= screenFrame.height - 2 {
+                return true
+            }
+        }
+        return false
+    }
+
     private func subtract(range cut: ClosedRange<CGFloat>, from ranges: [ClosedRange<CGFloat>]) -> [ClosedRange<CGFloat>] {
         var result: [ClosedRange<CGFloat>] = []
         for r in ranges {

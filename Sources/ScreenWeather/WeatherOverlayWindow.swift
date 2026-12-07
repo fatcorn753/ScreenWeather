@@ -48,10 +48,13 @@ final class WeatherCanvasView: NSView {
     private var renderTimer: Timer?
     private var loopIsLite = false
     private var effectiveLite: Bool {
-        state.lightModeEnabled || (state.autoLiteOnLowPower && ProcessInfo.processInfo.isLowPowerModeEnabled)
+        state.lightModeEnabled || ProcessInfo.processInfo.isLowPowerModeEnabled
     }
     private var lastFrameTime: CFTimeInterval = CACurrentMediaTime()
     private var lastWindowScanTime: CFTimeInterval = 0
+    private var lastFullscreenScanTime: CFTimeInterval = 0
+    private var isFullscreenHidden: Bool = false
+    private var fullscreenVisibility: CGFloat = 1.0
     private var snowSprite: CGImage?
 
     init(frame frameRect: NSRect, screen: NSScreen, state: WeatherState) {
@@ -129,13 +132,22 @@ final class WeatherCanvasView: NSView {
             glassDropsEnabled: state.glassDropsEnabled,
             townEnabled: state.townEnabled,
             townTimeMode: state.townTimeMode,
-            snowAccumulationEnabled: state.snowAccumulationEnabled,
+            snowAccumulationEnabled: true,
             lite: effectiveLite,
-            chatEnabled: state.townChatEnabled,
-            dogsEnabled: state.townDogsEnabled,
-            seasonalEnabled: state.townSeasonalEnabled,
             celestialEnabled: state.townCelestialEnabled
         )
+
+        // Check fullscreen auto-hide (~2Hz)
+        if state.hideInFullscreen {
+            if (now - lastFullscreenScanTime) >= 0.5 {
+                lastFullscreenScanTime = now
+                isFullscreenHidden = windowTracker.isFullscreenAppActive(on: screen)
+            }
+        } else {
+            isFullscreenHidden = false
+        }
+        let targetVis: CGFloat = isFullscreenHidden ? 0.0 : 1.0
+        fullscreenVisibility += (targetVis - fullscreenVisibility) * min(1.0, dt * 4.5)
 
         // 軽量モードの切り替えでタイマー周期を変える
         if effectiveLite != loopIsLite {
@@ -177,7 +189,7 @@ final class WeatherCanvasView: NSView {
         guard let ctx = NSGraphicsContext.current?.cgContext else { return }
         ctx.clear(bounds)
 
-        let globalOpacity = CGFloat(state.opacity)
+        let globalOpacity = CGFloat(state.opacity) * fullscreenVisibility
         guard globalOpacity > 0.01 else { return }
 
         // 1. Lightning screen flash
