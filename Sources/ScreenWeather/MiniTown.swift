@@ -518,12 +518,12 @@ final class MiniTownEngine {
                 let activeShovelers = people.filter { $0.isShoveling }.count
                 let maxShovelers = max(3, people.count / 3)
                 let snowAhead = groundSnowHeight(p.x + p.direction * 9)
-                if !settings.weather.isRainy && snowAhead >= 8.0 && activeShovelers < maxShovelers && CGFloat.random(in: 0...1) < dt * 1.2 {
+                if p.groupSize == 1 && !settings.weather.isRainy && snowAhead >= 8.0 && activeShovelers < maxShovelers && CGFloat.random(in: 0...1) < dt * 1.2 {
                     p.isShoveling = true
                     p.shovelPhase = 0
                     p.shovelDuration = CGFloat.random(in: 5.0...10.0)
                     p.didScoopThisCycle = false
-                } else if isSnowing && snowmen.count < 4 && snowmanSpawnCooldown <= 0 && p.x > 60 && p.x < size.width - 60 {
+                } else if p.groupSize == 1 && isSnowing && snowmen.count < 4 && snowmanSpawnCooldown <= 0 && p.x > 60 && p.x < size.width - 60 {
                     let tooClose = snowmen.contains(where: { abs($0.x - p.x) < 120 })
                     if !tooClose {
                         let sm = TownSnowman(
@@ -565,9 +565,9 @@ final class MiniTownEngine {
                     }
                 }
 
-                // 電停で待つ(朝・夕は列を作って並ぶ) / 落ち葉掃き / カフェ入店（相合い傘カップルは散歩を続ける）
+                // 電停で待つ(朝・夕は列を作って並ぶ) / 落ち葉掃き / カフェ・居酒屋入店（グループは居酒屋・カフェのみ入店）
                 if !p.isCouple && p.buildingSnowmanID == nil && !p.isShoveling && p.sitBlend < 0.2 {
-                    if profile.tramRunning, !p.hasDog, !stops.isEmpty, !tram.isDwelling,
+                    if p.groupSize == 1, profile.tramRunning, !p.hasDog, !stops.isEmpty, !tram.isDwelling,
                        tram.active || tram.cooldown < 18,
                        let sIdx = stops.firstIndex(where: { abs($0.x - p.x) < 22 }),
                        people.filter({ $0.stopIndex == sIdx }).count < profile.maxQueuePerStop,
@@ -575,7 +575,7 @@ final class MiniTownEngine {
                        CGFloat.random(in: 0...1) < dt * profile.queueJoinRate {
                         p.stopIndex = sIdx
                         p.waitTimer = CGFloat.random(in: 18...32)
-                    } else if seasonalWeather == .autumn, !p.hasDog,
+                    } else if p.groupSize == 1, seasonalWeather == .autumn, !p.hasDog,
                               p.x > 50, p.x < size.width - 50,
                               people.filter({ $0.isSweeping }).count < 2,
                               leafPiles.count < 3,
@@ -593,8 +593,9 @@ final class MiniTownEngine {
                                   guard b.hasShop && abs((b.x + b.shopDoorOffset) - p.x) < 3.5 else { return false }
                                   switch b.shopKind {
                                   case .izakaya: return profile.izakayaOpen
-                                  case .laundromat: return true // 24時間営業
-                                  case .cafe, .bookstore: return profile.cafeOpen
+                                  case .laundromat: return p.groupSize == 1
+                                  case .cafe: return profile.cafeOpen
+                                  case .bookstore: return p.groupSize == 1 && profile.cafeOpen
                                   case .hotel: return false
                                   }
                               }),
@@ -613,7 +614,7 @@ final class MiniTownEngine {
                     p.standing = true
                 } else if p.buildingSnowmanID == nil && !p.isShoveling {
                     // ときどき歩きスマホを始める（同時に最大2人まで）
-                    if !p.isCouple && !p.hasDog && !wantsUmbrella && p.phoneTimer <= 0 && p.phoneCooldown <= 0
+                    if p.groupSize == 1 && !p.isCouple && !p.hasDog && !wantsUmbrella && p.phoneTimer <= 0 && p.phoneCooldown <= 0
                         && p.bagTimer <= 0 && p.tipsyTimer <= 0 && p.startledTimer <= 0
                         && people.filter({ $0.phoneTimer > 0 }).count < 2
                         && CGFloat.random(in: 0...1) < dt * 0.09 {
@@ -702,16 +703,16 @@ final class MiniTownEngine {
             }
         }
 
-        // 3.25. ナンパの開始（夕方〜深夜、特にネオン街で素面の1人歩き同士が近づいたとき）
+        // 3.25. ナンパの開始（夕方〜深夜、専任の1人だけ・一時カップルも最大1組まで）
         let resolvedNow = resolvedMode(settings.townTimeMode)
         let flirtActiveHours = (resolvedNow == .evening || resolvedNow == .night || resolvedNow == .lateNight)
         let activeFlirts = people.filter { $0.flirtTargetID != nil }.count
         let activeTempCouples = people.filter { $0.isTemporaryCouple }.count
-        if flirtActiveHours && activeFlirts < 1 && activeTempCouples < 2 {
+        if flirtActiveHours && activeFlirts < 1 && activeTempCouples < 1 {
             let flirtRate: CGFloat = currentTheme == .neon ? 1.15 : 0.35
             flirtOuter: for i in 0..<people.count {
                 let a = people[i]
-                guard isFlirtReady(a) else { continue }
+                guard a.canFlirt, isFlirtReady(a) else { continue }
                 for j in 0..<people.count where i != j {
                     let b = people[j]
                     guard isFlirtReady(b) else { continue }
@@ -1010,7 +1011,7 @@ final class MiniTownEngine {
     }
 
     private func isChatReady(_ p: TownPerson) -> Bool {
-        !p.isCouple && !p.isOffDuty && !p.isMergedIntoCouple
+        p.groupSize == 1 && !p.isCouple && !p.isOffDuty && !p.isMergedIntoCouple
             && p.flirtTargetID == nil
             && p.chatPartnerID == nil && p.chatCooldown <= 0
             && !p.isShoveling && p.buildingSnowmanID == nil && p.pauseTimer <= 0
@@ -1021,7 +1022,7 @@ final class MiniTownEngine {
     }
 
     private func isFlirtReady(_ p: TownPerson) -> Bool {
-        !p.isCouple && !p.isOffDuty && !p.isMergedIntoCouple && !p.hasDog
+        p.groupSize == 1 && !p.isCouple && !p.isOffDuty && !p.isMergedIntoCouple && !p.hasDog
             && p.flirtTargetID == nil && p.flirtCooldown <= 0
             && p.chatPartnerID == nil && p.stopIndex == nil
             && !p.isRiding && !p.isBoarding && !p.isAlighting
@@ -1398,7 +1399,7 @@ final class MiniTownEngine {
             stalker.cooldown -= dt
             if stalker.cooldown <= 0 {
                 let candidates = people.filter { p in
-                    !p.isOffDuty && !p.isCouple && !p.hasDog && !p.isRiding && !p.isInShop
+                    p.groupSize == 1 && !p.isOffDuty && !p.isCouple && !p.hasDog && !p.isRiding && !p.isInShop
                         && p.chatPartnerID == nil && p.stopIndex == nil
                         && p.x > 60 && p.x < size.width - 60
                 }
@@ -1470,7 +1471,7 @@ final class MiniTownEngine {
                 t.direction = sin(t.idlePhase * 0.55) >= 0 ? 1 : -1
                 if t.cooldown <= 0 && t.fade > 0.85 {
                     if let target = people.first(where: { p in
-                        !p.isOffDuty && !p.isCouple && !p.hasDog && !p.isRiding && !p.isInShop
+                        p.groupSize == 1 && !p.isOffDuty && !p.isCouple && !p.hasDog && !p.isRiding && !p.isInShop
                             && !p.isEnteringShop && !p.isExitingShop && p.chatPartnerID == nil
                             && p.stopIndex == nil && p.startledTimer <= 0 && p.phoneTimer <= 0
                             && p.fade > 0.9 && abs(p.x - t.x) < 22
@@ -1833,11 +1834,14 @@ final class MiniTownEngine {
             ))
         }
 
-        // Mini pedestrians (ネオン街はカップル2〜3組が多めに歩く)
+        // Mini pedestrians (ネオン街はカップル2〜3組、さらに3〜4人グループ1組＆ナンパ専任1人)
         let personCount = max(7, min(16, Int(width / 135)))
         let dogOwnerIndices: Set<Int> = isNeon ? [] : Set((0..<personCount).shuffled().prefix(personCount >= 8 ? 2 : 1))
         let coupleTargetCount = isNeon ? min(3, max(2, personCount / 4)) : 1
         let coupleIndices = Set((0..<personCount).filter { !dogOwnerIndices.contains($0) }.prefix(coupleTargetCount))
+        let remaining = (0..<personCount).filter { !dogOwnerIndices.contains($0) && !coupleIndices.contains($0) }
+        let groupIndex = remaining.first
+        let flirterIndex = remaining.dropFirst().first
         let umbrellaHues: [CGFloat] = [0.02, 0.09, 0.14, 0.56, 0.62, 0.88, 0.96]
         for idx in 0..<personCount {
             let dir: CGFloat = Bool.random() ? 1 : -1
@@ -1862,6 +1866,11 @@ final class MiniTownEngine {
             } else if coupleIndices.contains(idx) {
                 person.isCouple = true
                 person.baseSpeed = CGFloat.random(in: 17...23)
+            } else if idx == groupIndex {
+                person.groupSize = Int.random(in: 3...4)
+                person.baseSpeed = CGFloat.random(in: 17...22)
+            } else if idx == flirterIndex {
+                person.canFlirt = true
             }
             people.append(person)
         }

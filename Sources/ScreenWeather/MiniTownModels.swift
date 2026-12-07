@@ -163,7 +163,8 @@ struct TownPerson {
     // (8) 歩きスマホ（画面の青い光で顔がほんのり照らされる）
     var phoneTimer: CGFloat = 0
     var phoneCooldown: CGFloat = 0
-    // (9) ナンパ＆成功後の動的ペアリング
+    // (9) ナンパ＆成功後の動的ペアリング（街に1人だけ canFlirt = true）
+    var canFlirt: Bool = false
     var flirtTargetID: UUID? = nil
     var flirtTimer: CGFloat = 0
     var flirtCooldown: CGFloat = 0
@@ -171,6 +172,8 @@ struct TownPerson {
     var mergedPartnerID: UUID? = nil
     var isMergedIntoCouple: Bool = false
     var coupleDestination: ShopKind? = nil
+    // (10) 複数人グループ移動（1 = 単独、3〜4 = 3〜4人のグループ）
+    var groupSize: Int = 1
 }
 
 struct TownCyclist {

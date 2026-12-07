@@ -701,6 +701,95 @@ extension MiniTownEngine {
             }
         }
 
+        // 3〜4人グループ移動：先頭の後ろに仲間たちが歩調・身長・傘の色を少しずつずらしてワイワイ並んで歩く
+        if p.groupSize >= 3 {
+            let heightScales: [CGFloat] = [0.95, 1.03, 0.91]
+            let phaseOffsets: [CGFloat] = [1.3, 2.5, 0.7]
+            let coatShades: [(CGFloat, CGFloat, CGFloat)] = [
+                (0.24, 0.22, 0.32),
+                (0.19, 0.25, 0.31),
+                (0.26, 0.21, 0.28)
+            ]
+            let hueShifts: [CGFloat] = [0.22, 0.48, 0.74]
+
+            for k in 0..<(p.groupSize - 1) {
+                let spacing: CGFloat = p.umbrellaOpen > 0.2 ? 9.5 : 6.6
+                let gx = baseX - p.direction * (CGFloat(k + 1) * spacing)
+                let gh = h * heightScales[k % heightScales.count]
+                let gPhase = p.walkPhase + phaseOffsets[k % phaseOffsets.count]
+                let gStride = still ? 0 : sin(gPhase) * 2.9
+                let gBob = still ? 0 : abs(cos(gPhase)) * 0.95
+                let chatNod = still ? 0 : max(0, sin(gPhase * 0.55 + CGFloat(k))) * 0.45
+                let gHipY = baseY + gh * 0.40 + gBob
+                let gShoulderY = baseY + gh * 0.76 + gBob
+                let gHeadY = baseY + gh * 0.90 + gBob - chatNod
+
+                // 脚
+                ctx.setStrokeColor(NSColor(calibratedRed: 0.20, green: 0.23, blue: 0.32, alpha: alpha * 0.94).cgColor)
+                ctx.setLineWidth(1.5)
+                ctx.beginPath()
+                ctx.move(to: CGPoint(x: gx, y: gHipY))
+                ctx.addLine(to: CGPoint(x: gx - gStride, y: baseY))
+                ctx.move(to: CGPoint(x: gx, y: gHipY))
+                ctx.addLine(to: CGPoint(x: gx + gStride, y: baseY))
+                ctx.strokePath()
+
+                // 胴体
+                let cs = coatShades[k % coatShades.count]
+                let gCoat = CGMutablePath()
+                gCoat.move(to: CGPoint(x: gx + leanX - 2.2, y: gShoulderY))
+                gCoat.addLine(to: CGPoint(x: gx + leanX + 2.2, y: gShoulderY))
+                gCoat.addLine(to: CGPoint(x: gx + 3.2, y: gHipY - 1.0))
+                gCoat.addLine(to: CGPoint(x: gx - 3.2, y: gHipY - 1.0))
+                gCoat.closeSubpath()
+                ctx.setFillColor(NSColor(calibratedRed: cs.0, green: cs.1, blue: cs.2, alpha: alpha * 0.95).cgColor)
+                ctx.addPath(gCoat)
+                ctx.fillPath()
+
+                // 頭
+                let ghr: CGFloat = 2.35
+                let gHeadRect = CGRect(x: gx + leanX - ghr, y: gHeadY - ghr, width: ghr * 2, height: ghr * 2)
+                ctx.setFillColor(NSColor(calibratedRed: 0.22, green: 0.25, blue: 0.34, alpha: alpha * 0.96).cgColor)
+                ctx.fillEllipse(in: gHeadRect)
+
+                if daylightRim > 0.05 {
+                    let rimColor = NSColor(calibratedRed: 0.86, green: 0.91, blue: 0.98, alpha: alpha * 0.38 * daylightRim).cgColor
+                    ctx.setStrokeColor(rimColor)
+                    ctx.setLineWidth(0.65)
+                    ctx.addPath(gCoat)
+                    ctx.strokePath()
+                    ctx.strokeEllipse(in: gHeadRect)
+                }
+
+                // 雨の日は仲間も各自カラフルな傘をさしてゾロゾロ歩く
+                if p.umbrellaOpen > 0.05 {
+                    let ur = 8.8 * p.umbrellaOpen
+                    let uhX = gx + leanX + p.direction * 1.8
+                    let uhY = gShoulderY - 1.0
+                    let uDome = CGPoint(x: uhX, y: gHeadY + 6.2)
+                    let uHue = (p.umbrellaHue + hueShifts[k % hueShifts.count]).truncatingRemainder(dividingBy: 1.0)
+
+                    ctx.saveGState()
+                    ctx.translateBy(x: uDome.x, y: uDome.y)
+                    ctx.rotate(by: p.umbrellaTilt)
+
+                    ctx.setStrokeColor(NSColor(calibratedWhite: 0.85, alpha: alpha * 0.78 * p.umbrellaOpen).cgColor)
+                    ctx.setLineWidth(0.95)
+                    ctx.beginPath()
+                    ctx.move(to: CGPoint(x: 0, y: ur + 1.3))
+                    ctx.addLine(to: CGPoint(x: 0, y: uhY - uDome.y))
+                    ctx.strokePath()
+
+                    ctx.setFillColor(NSColor(calibratedHue: uHue, saturation: 0.62, brightness: 0.86, alpha: alpha * 0.90 * p.umbrellaOpen).cgColor)
+                    ctx.beginPath()
+                    ctx.addArc(center: .zero, radius: ur, startAngle: 0, endAngle: .pi, clockwise: false)
+                    ctx.closePath()
+                    ctx.fillPath()
+                    ctx.restoreGState()
+                }
+            }
+        }
+
         // 落ち葉掃きのホウキ(竹ぼうき風の扇形穂先＋縛り紐)
         if p.isSweeping {
             let sweep = sin(p.sweepPhase)
