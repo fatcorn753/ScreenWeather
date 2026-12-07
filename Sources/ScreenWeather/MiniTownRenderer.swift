@@ -174,9 +174,9 @@ extension MiniTownEngine {
         let bodyRect = CGRect(x: b.x, y: 0, width: b.width, height: b.height)
         let shadeFactor = 0.7 + b.shade * 2.5
         ctx.setFillColor(NSColor(
-            calibratedRed: min(0.55, lighting.buildingTintR * shadeFactor),
-            green: min(0.58, lighting.buildingTintG * shadeFactor),
-            blue: min(0.66, lighting.buildingTintB * shadeFactor),
+            calibratedRed: min(0.70, lighting.buildingTintR * shadeFactor),
+            green: min(0.72, lighting.buildingTintG * shadeFactor),
+            blue: min(0.78, lighting.buildingTintB * shadeFactor),
             alpha: alpha
         ).cgColor)
         ctx.fill(bodyRect)
