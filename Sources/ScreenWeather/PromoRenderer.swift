@@ -13,14 +13,18 @@ enum PromoRenderer {
 
     static func render(outputPath: String, previewDir: String? = nil) {
         let outURL = URL(fileURLWithPath: outputPath)
+        let tempVideoURL = outURL.deletingPathExtension().appendingPathExtension("video.mp4")
+        let tempAudioURL = outURL.deletingPathExtension().appendingPathExtension("bgm.m4a")
         try? FileManager.default.removeItem(at: outURL)
+        try? FileManager.default.removeItem(at: tempVideoURL)
+        try? FileManager.default.removeItem(at: tempAudioURL)
         try? FileManager.default.createDirectory(at: outURL.deletingLastPathComponent(), withIntermediateDirectories: true)
 
         if let pDir = previewDir {
             try? FileManager.default.createDirectory(atPath: pDir, withIntermediateDirectories: true)
         }
 
-        guard let writer = try? AVAssetWriter(outputURL: outURL, fileType: .mp4) else {
+        guard let writer = try? AVAssetWriter(outputURL: tempVideoURL, fileType: .mp4) else {
             fputs("PromoRenderer: failed to create AVAssetWriter\n", stderr)
             return
         }
@@ -117,6 +121,8 @@ enum PromoRenderer {
         var heroPersonID: UUID? = nil
         var flirterPersonID: UUID? = nil
         var switchedToNeon = false
+        var stagedToutScene = false
+        var stagedFlirtScene = false
         var stagedHotelScene = false
         var neonToutX: CGFloat = 520
         var neonHotelX: CGFloat = 920
@@ -289,8 +295,24 @@ enum PromoRenderer {
                     state.glassDropsEnabled = false
                 }
 
-                // ホテルへカメラが向かう少し前にカップルを入室させ、乾杯→カーテン閉め→寄り添いが映るように演出
-                if !stagedHotelScene && t >= 36.2 {
+                // 1. キャッチが実際に通行人へ声かけ（並走＆ペコペコ）する瞬間をステージング
+                if !stagedToutScene && t >= 31.3 {
+                    stagedToutScene = true
+                    if let tx = engine.town.stageToutDemoPitch() {
+                        neonToutX = max(330, min(1110, tx))
+                    }
+                }
+
+                // 2. 金髪サングラスのナンパ師が実際に並走してナンパする瞬間をステージング
+                if !stagedFlirtScene && t >= 35.3 {
+                    stagedFlirtScene = true
+                    if let fid = engine.town.stageFlirterDemoPickup() {
+                        flirterPersonID = fid
+                    }
+                }
+
+                // 3. ホテルへカメラが向かう直前にカップルを入室させ、カーテンが閉まってピンク窓で寄り添う瞬間を映す
+                if !stagedHotelScene && t >= 38.8 {
                     stagedHotelScene = true
                     if let hx = engine.town.stageHotelDemoCheckIn() {
                         neonHotelX = max(330, min(1110, hx))
@@ -309,33 +331,35 @@ enum PromoRenderer {
                     targetZoom = 1.0
                     targetCenter = CGPoint(x: logicalSize.width * 0.5, y: logicalSize.height * 0.5)
                 } else if t < 35.2 {
-                    // 1. Close-up on the street tout (キャッチ) working the neon sidewalk
-                    let zIn = smoothstep(31.2, 32.8, t)
-                    let drift = smoothstep(32.2, 35.2, t)
-                    targetZoom = 1.0 + 1.25 * zIn
+                    // 1. Close-up on the street tout (キャッチ) actively pitching to a passerby
+                    let zIn = smoothstep(31.2, 32.6, t)
+                    let liveToutX = engine.town.touts.first?.x ?? neonToutX
+                    let focusToutX = max(320, min(1120, liveToutX + 10))
+                    targetZoom = 1.0 + 1.35 * zIn
                     targetCenter = CGPoint(
-                        x: neonToutX + (drift - 0.5) * 70,
-                        y: 112 + (1.0 - zIn) * 290
+                        x: focusToutX,
+                        y: 108 + (1.0 - zIn) * 295
                     )
-                } else if t < 39.2 {
-                    // 2. Smooth glide to track the flashy blond flirter (金髪サングラスのナンパ師)
-                    let trackBlend = smoothstep(35.2, 36.6, t)
-                    let focusX = neonToutX + (clampedFlirtX - neonToutX) * trackBlend
-                    targetZoom = 2.25
-                    targetCenter = CGPoint(x: focusX, y: 112)
-                } else if t < 43.6 {
-                    // 3. Glide to the Love Hotel: occupied pink lamp, neon arch & upper window (toast -> curtain -> cuddle)
-                    let hotelBlend = smoothstep(39.2, 40.6, t)
+                } else if t < 39.4 {
+                    // 2. Smooth glide to track the flashy blond flirter (金髪サングラスのナンパ師) actively flirting
+                    let trackBlend = smoothstep(35.2, 36.4, t)
+                    let liveToutX = max(320, min(1120, (engine.town.touts.first?.x ?? neonToutX) + 10))
+                    let focusX = liveToutX + (clampedFlirtX - liveToutX) * trackBlend
+                    targetZoom = 2.35
+                    targetCenter = CGPoint(x: focusX, y: 108)
+                } else if t < 43.8 {
+                    // 3. Glide to the Love Hotel: occupied pink lamp, neon arch & upper window couple cuddling behind curtains
+                    let hotelBlend = smoothstep(39.4, 40.6, t)
                     let focusX = clampedFlirtX + (neonHotelX - clampedFlirtX) * hotelBlend
-                    targetZoom = 2.30
-                    targetCenter = CGPoint(x: focusX, y: 116)
+                    targetZoom = 2.40
+                    targetCenter = CGPoint(x: focusX, y: 112)
                 } else {
                     // Begin gentle pull-back
-                    let zOut = smoothstep(43.6, 45.0, t)
-                    targetZoom = 2.30 - 0.80 * zOut
+                    let zOut = smoothstep(43.8, 45.0, t)
+                    targetZoom = 2.40 - 0.90 * zOut
                     targetCenter = CGPoint(
                         x: neonHotelX + (logicalSize.width * 0.5 - neonHotelX) * zOut,
-                        y: 116 + (logicalSize.height * 0.5 - 116) * zOut
+                        y: 112 + (logicalSize.height * 0.5 - 112) * zOut
                     )
                 }
             } else {
@@ -468,7 +492,18 @@ enum PromoRenderer {
         sem.wait()
 
         if writer.status == .completed {
-            print("Done! Saved promo video to: \(outputPath)")
+            print("Synthesizing & muxing synced Lo-fi / City Pop BGM...")
+            let (bgmL, bgmR) = PromoAudio.generateStereoPCM(duration: Double(duration))
+            if PromoAudio.writeM4A(left: bgmL, right: bgmR, to: tempAudioURL),
+               PromoAudio.mux(videoURL: tempVideoURL, audioURL: tempAudioURL, outputURL: outURL) {
+                try? FileManager.default.removeItem(at: tempVideoURL)
+                try? FileManager.default.removeItem(at: tempAudioURL)
+                print("Done! Saved promo video with BGM to: \(outputPath)")
+            } else {
+                // Fallback: move video-only file if muxing somehow failed
+                try? FileManager.default.moveItem(at: tempVideoURL, to: outURL)
+                fputs("PromoRenderer: audio mux failed, kept video-only MP4\n", stderr)
+            }
         } else {
             fputs("PromoRenderer: finishWriting failed: \(writer.error?.localizedDescription ?? "unknown")\n", stderr)
         }

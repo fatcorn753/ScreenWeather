@@ -75,7 +75,7 @@ final class MiniTownEngine {
         }
     }
 
-    /// プロモ映像用: ネオン街のホテルにカップル1組を入室させ、ホテル中心の X 座標を返す
+    /// プロモ映像用: ネオン街のホテルにカップル1組を入室させ、ちょうど乾杯→カーテン越し寄り添いが映る位相にセット
     func stageHotelDemoCheckIn() -> CGFloat? {
         guard let hIdx = buildings.indices.first(where: { buildings[$0].hasShop && buildings[$0].shopKind == .hotel }),
               let cIdx = people.indices.first(where: { people[$0].isCouple && !people[$0].isInShop }) else {
@@ -88,9 +88,71 @@ final class MiniTownEngine {
         people[cIdx].fade = 0
         people[cIdx].shopTimer = 14.0
         people[cIdx].x = buildings[hIdx].x + buildings[hIdx].shopDoorOffset
-        buildings[hIdx].shopCafePhase = 0.2
+        buildings[hIdx].shopCafePhase = 3.5
         buildings[hIdx].hotelSceneVariant = 0
         return buildings[hIdx].x + buildings[hIdx].width * 0.5
+    }
+
+    /// プロモ映像用: キャッチが実際に通行人へペコペコ並走して声かけする瞬間をステージング
+    func stageToutDemoPitch() -> CGFloat? {
+        guard !touts.isEmpty,
+              let pIdx = people.indices.first(where: {
+                  let p = people[$0]
+                  return p.groupSize == 1 && !p.isCouple && !p.canFlirt && !p.isMergedIntoCouple && !p.isInShop
+              }) else { return nil }
+        touts[0].fade = 1.0
+        touts[0].x = touts[0].homeX
+        touts[0].state = .pitching
+        touts[0].targetID = people[pIdx].id
+        touts[0].stateTimer = 3.4
+        touts[0].cooldown = 0
+
+        people[pIdx].isOffDuty = false
+        people[pIdx].fade = 1.0
+        people[pIdx].direction = 1
+        people[pIdx].x = touts[0].homeX + 8.0
+        people[pIdx].baseSpeed = 20.0
+        people[pIdx].pauseTimer = 0
+        people[pIdx].startledTimer = 0
+        people[pIdx].phoneTimer = 0
+        people[pIdx].chatPartnerID = nil
+        return touts[0].homeX + 24.0
+    }
+
+    /// プロモ映像用: 金髪サングラスのナンパ師が実際に通行人へ並走してナンパする瞬間をステージング
+    func stageFlirterDemoPickup() -> UUID? {
+        guard let fIdx = people.indices.first(where: { people[$0].canFlirt }),
+              let tIdx = people.indices.first(where: {
+                  let p = people[$0]
+                  return $0 != fIdx && p.groupSize == 1 && !p.isCouple && !p.isMergedIntoCouple && !p.isInShop
+                      && !touts.contains(where: { $0.targetID == p.id })
+              }) else { return nil }
+
+        let startX = max(420, min(size.width - 420, people[fIdx].x))
+        people[fIdx].isOffDuty = false
+        people[fIdx].isCouple = false
+        people[fIdx].isTemporaryCouple = false
+        people[fIdx].fade = 1.0
+        people[fIdx].x = startX
+        people[fIdx].direction = 1
+        people[fIdx].pauseTimer = 0
+        people[fIdx].startledTimer = 0
+        people[fIdx].phoneTimer = 0
+        people[fIdx].chatPartnerID = nil
+        people[fIdx].flirtTargetID = people[tIdx].id
+        people[fIdx].flirtTimer = 3.2
+        people[fIdx].flirtCooldown = 0
+
+        people[tIdx].isOffDuty = false
+        people[tIdx].fade = 1.0
+        people[tIdx].x = startX + 7.5
+        people[tIdx].direction = 1
+        people[tIdx].baseSpeed = 20.0
+        people[tIdx].pauseTimer = 0
+        people[tIdx].startledTimer = 0
+        people[tIdx].phoneTimer = 0
+        people[tIdx].chatPartnerID = nil
+        return people[fIdx].id
     }
 
     /// Returns roof height at `x` for foreground buildings (used for rain splashes on roofs).
