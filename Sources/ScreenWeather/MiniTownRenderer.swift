@@ -489,7 +489,6 @@ extension MiniTownEngine {
             ? (1 - speakW) * max(0, sin(p.chatPhase * 4.6)) + speakW * 0.25 * max(0, sin(p.chatPhase * 3.1))
             : 0
         let bowT: CGFloat = (chatting && p.chatTimer < 0.9) ? sin(.pi * (1 - max(0, p.chatTimer) / 0.9)) : 0
-        let gesture: CGFloat = chatting ? speakW * (1 - bowT) * (0.5 + 0.5 * sin(p.chatPhase * 5.4)) : 0
 
         ctx.saveGState()
         ctx.setLineCap(.round)
@@ -598,25 +597,6 @@ extension MiniTownEngine {
                 ctx.strokePath()
                 ctx.strokeEllipse(in: headRect2)
             }
-        }
-
-        // 立ち話の身振り手振り(暗い背景でも視認できる繊細なコントラストの腕と手先)
-        if gesture > 0.04 {
-            let armStart = CGPoint(x: baseX + leanX + p.direction * 1.6, y: shoulderY - 1.0)
-            let elbow = CGPoint(x: baseX + leanX + p.direction * 3.2, y: shoulderY - 2.6)
-            let hand = CGPoint(x: baseX + leanX + p.direction * (4.4 + gesture * 2.2), y: shoulderY - 0.8 + gesture * 3.6)
-
-            ctx.setStrokeColor(NSColor(calibratedRed: 0.34, green: 0.38, blue: 0.48, alpha: alpha * 0.92).cgColor)
-            ctx.setLineWidth(1.3)
-            ctx.beginPath()
-            ctx.move(to: armStart)
-            ctx.addLine(to: elbow)
-            ctx.addLine(to: hand)
-            ctx.strokePath()
-
-            // Tiny hand highlight dot so the gesture reads clearly at miniature scale
-            ctx.setFillColor(NSColor(calibratedRed: 0.78, green: 0.74, blue: 0.70, alpha: alpha * 0.75).cgColor)
-            ctx.fillEllipse(in: CGRect(x: hand.x - 0.85, y: hand.y - 0.85, width: 1.7, height: 1.7))
         }
 
         // 落ち葉掃きのホウキ(竹ぼうき風の扇形穂先＋縛り紐)
