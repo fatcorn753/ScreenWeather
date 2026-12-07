@@ -255,6 +255,7 @@ final class MiniTownEngine {
     private var windNow: CGFloat = 0
     private var picnicCooldown: CGFloat = 3.0
     private var dogsVisible = true
+    private var celestialVisible = true
     // 建物・木・街灯は変化が少ないのでレイヤーにキャッシュし、変わったときだけ描き直す
     private var staticVersion = 0
     private var staticImage: CGImage?
@@ -371,6 +372,7 @@ final class MiniTownEngine {
         smoothedDaylightRim += (targetRim - smoothedDaylightRim) * blend
         windNow = settings.wind
         dogsVisible = settings.dogsEnabled
+        celestialVisible = settings.celestialEnabled
         let seasonalWeather: WeatherType = settings.seasonalEnabled ? settings.weather : .off
 
         // 1. Update roof & tree snow accumulation / melting
@@ -3673,8 +3675,8 @@ final class MiniTownEngine {
             )
         }
 
-        // 雨・雷雨・雪・吹雪のときは太陽・月は雲に隠れて見えない
-        guard !isOvercast else { return }
+        // 雨・雷雨・雪・吹雪、またはトグルオフのときは太陽・月を非表示
+        guard !isOvercast && celestialVisible else { return }
 
         // 2. 太陽（5:30 〜 18:45）
         if hour >= 5.5 && hour <= 18.75 {

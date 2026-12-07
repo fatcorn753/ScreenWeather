@@ -133,7 +133,8 @@ final class WeatherCanvasView: NSView {
             lite: effectiveLite,
             chatEnabled: state.townChatEnabled,
             dogsEnabled: state.townDogsEnabled,
-            seasonalEnabled: state.townSeasonalEnabled
+            seasonalEnabled: state.townSeasonalEnabled,
+            celestialEnabled: state.townCelestialEnabled
         )
 
         // 軽量モードの切り替えでタイマー周期を変える

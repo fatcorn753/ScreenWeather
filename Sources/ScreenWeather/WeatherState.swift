@@ -77,6 +77,7 @@ final class WeatherState: ObservableObject {
         static let townChat = "sw.townChat"
         static let townDogs = "sw.townDogs"
         static let townSeasonal = "sw.townSeasonal"
+        static let townCelestial = "sw.townCelestial"
         static let town = "sw.town"
         static let townTimeMode = "sw.townTimeMode"
         static let snowAccumulation = "sw.snowAccumulation"
@@ -148,6 +149,11 @@ final class WeatherState: ObservableObject {
     /// 季節の行動(落ち葉掃き・お花見)
     @Published var townSeasonalEnabled: Bool = true {
         didSet { if !isInitializing { defaults.set(townSeasonalEnabled, forKey: Keys.townSeasonal) } }
+    }
+
+    /// 太陽と月の表示
+    @Published var townCelestialEnabled: Bool = true {
+        didSet { if !isInitializing { defaults.set(townCelestialEnabled, forKey: Keys.townCelestial) } }
     }
 
     @Published var townEnabled: Bool = true {
@@ -230,6 +236,9 @@ final class WeatherState: ObservableObject {
         }
         if defaults.object(forKey: Keys.townSeasonal) != nil {
             townSeasonalEnabled = defaults.bool(forKey: Keys.townSeasonal)
+        }
+        if defaults.object(forKey: Keys.townCelestial) != nil {
+            townCelestialEnabled = defaults.bool(forKey: Keys.townCelestial)
         }
         if defaults.object(forKey: Keys.town) != nil {
             townEnabled = defaults.bool(forKey: Keys.town)

@@ -150,6 +150,7 @@ struct ControlPanelView: View {
                             switchRow("立ち話・電停での乗り降り", isOn: $state.townChatEnabled)
                             switchRow("犬の散歩", isOn: $state.townDogsEnabled)
                             switchRow("季節の行動（お花見・落ち葉掃き）", isOn: $state.townSeasonalEnabled)
+                            switchRow("太陽と月を表示", isOn: $state.townCelestialEnabled)
                         }
                         .padding(.top, 4)
                     } label: {

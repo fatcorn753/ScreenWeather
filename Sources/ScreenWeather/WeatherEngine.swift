@@ -169,6 +169,7 @@ struct WeatherSettingsSnapshot {
     var chatEnabled: Bool = true
     var dogsEnabled: Bool = true
     var seasonalEnabled: Bool = true
+    var celestialEnabled: Bool = true
 }
 
 final class WeatherEngine {
