@@ -1,7 +1,7 @@
 import AppKit
 import CoreGraphics
 
-final class WeatherOverlayWindow: NSWindow {
+final class WeatherOverlayWindow: NSPanel {
     let canvasView: WeatherCanvasView
     let targetScreen: NSScreen
 
@@ -11,7 +11,7 @@ final class WeatherOverlayWindow: NSWindow {
 
         super.init(
             contentRect: screen.frame,
-            styleMask: [.borderless],
+            styleMask: [.borderless, .nonactivatingPanel],
             backing: .buffered,
             defer: false
         )
@@ -21,9 +21,12 @@ final class WeatherOverlayWindow: NSWindow {
         self.hasShadow = false
         self.ignoresMouseEvents = true
         self.isReleasedWhenClosed = false
+        self.hidesOnDeactivate = false
+        self.isFloatingPanel = true
+        self.becomesKeyOnlyIfNeeded = true
 
-        // Float above normal app windows without blocking menus or system alerts
-        self.level = NSWindow.Level(rawValue: Int(CGWindowLevelForKey(.floatingWindow)) + 1)
+        // Float above all normal & floating app windows, right below the macOS menu bar
+        self.level = NSWindow.Level(rawValue: Int(CGWindowLevelForKey(.mainMenuWindow)) - 1)
         self.collectionBehavior = [
             .canJoinAllSpaces,
             .fullScreenAuxiliary,

@@ -120,6 +120,27 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             name: NSApplication.didChangeScreenParametersNotification,
             object: nil
         )
+
+        let wsCenter = NSWorkspace.shared.notificationCenter
+        wsCenter.addObserver(
+            self,
+            selector: #selector(reassertOverlayFront),
+            name: NSWorkspace.activeSpaceDidChangeNotification,
+            object: nil
+        )
+        wsCenter.addObserver(
+            self,
+            selector: #selector(reassertOverlayFront),
+            name: NSWorkspace.didActivateApplicationNotification,
+            object: nil
+        )
+    }
+
+    @objc private func reassertOverlayFront() {
+        guard state.isAppEnabled else { return }
+        for window in overlayWindows {
+            window.orderFrontRegardless()
+        }
     }
 
     private func activeScreenOverlay() -> WeatherOverlayWindow? {

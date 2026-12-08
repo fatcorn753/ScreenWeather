@@ -109,9 +109,11 @@ final class WindowTracker {
         return surfaces
     }
 
-    /// Returns true if a non-desktop application window currently covers the entire screen (e.g. fullscreen video or presentation).
+    /// Returns true if the frontmost non-desktop application currently occupies a native fullscreen space on this display.
     func isFullscreenAppActive(on screen: NSScreen) -> Bool {
         guard let primaryHeight = NSScreen.screens.first?.frame.height else { return false }
+        guard let frontPID = NSWorkspace.shared.frontmostApplication?.processIdentifier,
+              frontPID != ownPID else { return false }
         let screenFrame = screen.frame
         let options: CGWindowListOption = [.optionOnScreenOnly, .excludeDesktopElements]
         guard let infoList = CGWindowListCopyWindowInfo(options, kCGNullWindowID) as? [[String: Any]] else {
@@ -119,7 +121,7 @@ final class WindowTracker {
         }
 
         for info in infoList {
-            guard let pid = info[kCGWindowOwnerPID as String] as? pid_t, pid != ownPID else { continue }
+            guard let pid = info[kCGWindowOwnerPID as String] as? pid_t, pid == frontPID else { continue }
             let layer = info[kCGWindowLayer as String] as? Int ?? -1
             guard layer == 0 else { continue }
             let owner = info[kCGWindowOwnerName as String] as? String ?? ""
@@ -137,11 +139,11 @@ final class WindowTracker {
                 height: cgRect.height
             )
 
-            // Covers full width and full height of this display (including menu bar area)
-            if abs(appKitRect.origin.x - screenFrame.origin.x) <= 2,
-               abs(appKitRect.origin.y - screenFrame.origin.y) <= 2,
-               appKitRect.width >= screenFrame.width - 2,
-               appKitRect.height >= screenFrame.height - 2 {
+            // Only treat as fullscreen if the frontmost app covers the entire display INCLUDING the menu bar strip
+            if abs(appKitRect.origin.x - screenFrame.origin.x) <= 1,
+               abs(appKitRect.origin.y - screenFrame.origin.y) <= 1,
+               appKitRect.width >= screenFrame.width - 1,
+               appKitRect.height >= screenFrame.height - 1 {
                 return true
             }
         }
