@@ -1766,12 +1766,13 @@ final class MiniTownEngine {
             }
         }
 
-        // 1階の小さなお店（いつもの街: カフェ/本屋/居酒屋/コインランドリー、ネオン街: ホテル2軒 + 居酒屋/バー）
+        // 1階の小さなお店（複数スペース分の広い街なら各エリアにバランス良く配置）
+        let screenUnits = max(1, Int(round(width / 1400.0)))
         let shopCandidates = buildings.indices.filter { idx in
             let b = buildings[idx]
             return b.depthLayer == 1 && b.width >= 48 && b.height >= 36 && b.x > 40 && (b.x + b.width) < (width - 40)
         }.shuffled()
-        let shopOrder: [(ShopKind, CGFloat)] = isNeon
+        let baseShopOrder: [(ShopKind, CGFloat)] = isNeon
             ? [
                 (.hotel, 0.90),    // ピンクネオンのホテル
                 (.hotel, 0.78),    // パープルネオンのホテル
@@ -1783,6 +1784,7 @@ final class MiniTownEngine {
                 (.izakaya, 0.62),    // 紺色の暖簾＆赤ちょうちんの居酒屋
                 (.laundromat, 0.56)  // 24時間営業の青いコインランドリー
             ]
+        let shopOrder: [(ShopKind, CGFloat)] = Array(repeating: baseShopOrder, count: screenUnits).flatMap { $0 }
         var placedShopXs: [CGFloat] = []
         for idx in shopCandidates {
             guard placedShopXs.count < shopOrder.count else { break }
@@ -1799,19 +1801,24 @@ final class MiniTownEngine {
             placedShopXs.append(cx)
         }
 
-        // いつもの街に1軒だけ、4つの窓から家族の生活が見える2階建て住宅を配置
+        // いつもの街に4つの窓から家族の生活が見える2階建て住宅を配置（各スペースに1軒目安）
         if !isNeon {
-            let familyCandidates = buildings.indices.filter { idx in
-                let b = buildings[idx]
-                return b.depthLayer == 1 && !b.hasShop && b.width >= 56 && b.height >= 48
-                    && b.x > 60 && (b.x + b.width) < (width - 60)
-            }
-            let chosenIdx = familyCandidates.first(where: { buildings[$0].roofStyle == .gabled })
-                ?? familyCandidates.max(by: { buildings[$0].width * buildings[$0].height < buildings[$1].width * buildings[$1].height })
-            if let fIdx = chosenIdx {
-                buildings[fIdx].isFamilyHouse = true
-                buildings[fIdx].familyPhase = CGFloat.random(in: 0...(2 * .pi))
-                buildings[fIdx].hasClothesline = false
+            let unitW = width / CGFloat(screenUnits)
+            for unit in 0..<screenUnits {
+                let minX = CGFloat(unit) * unitW + 60
+                let maxX = CGFloat(unit + 1) * unitW - 60
+                let familyCandidates = buildings.indices.filter { idx in
+                    let b = buildings[idx]
+                    return b.depthLayer == 1 && !b.hasShop && !b.isFamilyHouse && b.width >= 56 && b.height >= 48
+                        && b.x > minX && (b.x + b.width) < maxX
+                }
+                let chosenIdx = familyCandidates.first(where: { buildings[$0].roofStyle == .gabled })
+                    ?? familyCandidates.max(by: { buildings[$0].width * buildings[$0].height < buildings[$1].width * buildings[$1].height })
+                if let fIdx = chosenIdx {
+                    buildings[fIdx].isFamilyHouse = true
+                    buildings[fIdx].familyPhase = CGFloat.random(in: 0...(2 * .pi))
+                    buildings[fIdx].hasClothesline = false
+                }
             }
         }
 
@@ -1871,9 +1878,12 @@ final class MiniTownEngine {
             }
         }
 
-        // 路面電車の電停(1〜2か所、木やカフェのドアと重ならない位置に調整) — いつもの街のみ
+        // 路面電車の電停(各スペースに1〜2か所、木やカフェのドアと重ならない位置に調整) — いつもの街のみ
         if !isNeon && width > 520 {
-            let preferred: [CGFloat] = width > 900 ? [width * 0.30, width * 0.72] : [width * 0.36]
+            let stopCount = max(1, min(8, Int(round(width / 680.0))))
+            let preferred: [CGFloat] = (0..<stopCount).map { idx in
+                width * (CGFloat(idx) + 0.5) / CGFloat(stopCount)
+            }
             for baseX in preferred {
                 var sx = baseX
                 for _ in 0..<4 {
@@ -1919,7 +1929,7 @@ final class MiniTownEngine {
         }
 
         // 雨の日の水たまり候補（ネオン街ではピンク・シアン・紫のネオン反射が付く）
-        let puddleCount = isNeon ? (width > 900 ? 4 : 3) : (width > 900 ? 3 : 2)
+        let puddleCount = max(2, min(16, (isNeon ? 3 : 2) * screenUnits + 1))
         let puddleNeonHues: [CGFloat] = [0.90, 0.52, 0.78, 0.96]
         for idx in 0..<puddleCount {
             let base = width * (CGFloat(idx) + 0.5) / CGFloat(puddleCount)
@@ -1934,14 +1944,14 @@ final class MiniTownEngine {
             ))
         }
 
-        // Mini pedestrians (ネオン街はカップル2〜3組、さらに3〜4人グループ1組＆ナンパ専任1人)
-        let personCount = max(7, min(16, Int(width / 135)))
-        let dogOwnerIndices: Set<Int> = isNeon ? [] : Set((0..<personCount).shuffled().prefix(personCount >= 8 ? 2 : 1))
-        let coupleTargetCount = isNeon ? min(3, max(2, personCount / 4)) : 1
+        // Mini pedestrians (複数スペースでも1画面あたりの密度が保たれるようにスケール)
+        let personCount = max(7, min(48, Int(width / 135)))
+        let dogOwnerIndices: Set<Int> = isNeon ? [] : Set((0..<personCount).shuffled().prefix(max(1, min(6, screenUnits * 2))))
+        let coupleTargetCount = isNeon ? min(8, max(2, personCount / 4)) : max(1, min(3, screenUnits))
         let coupleIndices = Set((0..<personCount).filter { !dogOwnerIndices.contains($0) }.prefix(coupleTargetCount))
         let remaining = (0..<personCount).filter { !dogOwnerIndices.contains($0) && !coupleIndices.contains($0) }
-        let groupIndex = remaining.first
-        let flirterIndex = isNeon ? remaining.dropFirst().first : nil
+        let groupIndices = Set(remaining.prefix(max(1, min(3, screenUnits))))
+        let flirterIndex = isNeon ? remaining.first(where: { !groupIndices.contains($0) }) : nil
         let umbrellaHues: [CGFloat] = [0.02, 0.09, 0.14, 0.56, 0.62, 0.88, 0.96]
         for idx in 0..<personCount {
             let dir: CGFloat = Bool.random() ? 1 : -1
@@ -1966,7 +1976,7 @@ final class MiniTownEngine {
             } else if coupleIndices.contains(idx) {
                 person.isCouple = true
                 person.baseSpeed = CGFloat.random(in: 17...23)
-            } else if idx == groupIndex {
+            } else if groupIndices.contains(idx) {
                 person.groupSize = Int.random(in: 3...4)
                 person.baseSpeed = CGFloat.random(in: 17...22)
             } else if idx == flirterIndex {
@@ -1975,21 +1985,21 @@ final class MiniTownEngine {
             people.append(person)
         }
 
-        // ネオン街のキャッチ（1〜2人、酒場の近くや繁華街の歩道に配置）
+        // ネオン街のキャッチ（各酒場の近くや繁華街の歩道に配置）
         if isNeon {
-            let izakayaIdx = buildings.indices.first(where: { buildings[$0].hasShop && buildings[$0].shopKind == .izakaya })
-            if let bIdx = izakayaIdx {
+            let izakayaIndices = buildings.indices.filter { buildings[$0].hasShop && buildings[$0].shopKind == .izakaya }
+            for bIdx in izakayaIndices {
                 let tx = max(55, min(width - 55, buildings[bIdx].x + buildings[bIdx].shopDoorOffset - 18))
-                touts.append(TownTout(homeX: tx, shopBuildingIndex: bIdx, x: tx))
+                touts.append(TownTout(homeX: tx, shopBuildingIndex: bIdx, x: tx, cooldown: CGFloat.random(in: 4...9)))
             }
-            if width > 780 {
+            if touts.count < screenUnits && width > 780 {
                 let altX = (touts.first?.homeX ?? width * 0.5) > width * 0.5 ? width * 0.28 : width * 0.72
-                touts.append(TownTout(homeX: altX, shopBuildingIndex: izakayaIdx, x: altX, cooldown: 9.0))
+                touts.append(TownTout(homeX: altX, shopBuildingIndex: izakayaIndices.first, x: altX, cooldown: 9.0))
             }
         }
 
         // Miniature cars along the bottom road (ネオン街は行灯付きのタクシーが中心)
-        let carCount = isNeon ? max(4, min(6, Int(width / 280))) : max(3, min(5, Int(width / 340)))
+        let carCount = isNeon ? max(4, min(14, Int(width / 280))) : max(3, min(12, Int(width / 340)))
         let carHues: [CGFloat] = [0.02, 0.58, 0.12, 0.35, 0.78]
         for idx in 0..<carCount {
             let dir: CGFloat = idx % 2 == 0 ? 1 : -1

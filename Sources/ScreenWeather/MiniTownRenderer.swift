@@ -27,8 +27,8 @@ extension MiniTownEngine {
         // ワールド座標からこのモニターのローカル座標へ平行移動
         ctx.translateBy(x: -viewportOffsetX, y: 0)
 
-        // 0. 時間連動の地平線グロー・太陽・月（画面下部に控えめに溶ける空）
-        drawSkyAndCelestial(hour: displayHour, weather: weather, in: ctx, alpha: alpha)
+        // 0. 時間連動の地平線グロー・太陽・月（現在の画面ビューポート幅に合わせて描画）
+        drawSkyAndCelestial(hour: displayHour, weather: weather, viewportOffsetX: viewportOffsetX, viewportWidth: viewW, in: ctx, alpha: alpha)
 
         // 1〜4. 建物・煙突・木・街灯(静的レイヤー。モニターごとに自分のビューポート幅だけキャッシュ)
         var hasher = Hasher()
@@ -3431,7 +3431,14 @@ extension MiniTownEngine {
     }
 
     /// 街の背後に広がる控えめな地平線グローと、時刻に合わせて弧を描く太陽・月
-    private func drawSkyAndCelestial(hour: CGFloat, weather: WeatherType, in ctx: CGContext, alpha: CGFloat) {
+    private func drawSkyAndCelestial(
+        hour: CGFloat,
+        weather: WeatherType,
+        viewportOffsetX: CGFloat,
+        viewportWidth: CGFloat,
+        in ctx: CGContext,
+        alpha: CGFloat
+    ) {
         let cs = CGColorSpaceCreateDeviceRGB()
         let isOvercast = weather.isRainy || weather.isSnowy
 
@@ -3448,8 +3455,8 @@ extension MiniTownEngine {
         if let grad = CGGradient(colorsSpace: cs, colors: skyColors, locations: [0.0, 0.45, 1.0]) {
             ctx.drawLinearGradient(
                 grad,
-                start: CGPoint(x: size.width * 0.5, y: 0),
-                end: CGPoint(x: size.width * 0.5, y: horizonH),
+                start: CGPoint(x: viewportOffsetX + viewportWidth * 0.5, y: 0),
+                end: CGPoint(x: viewportOffsetX + viewportWidth * 0.5, y: horizonH),
                 options: []
             )
         }
@@ -3460,7 +3467,7 @@ extension MiniTownEngine {
         // 2. 太陽（5:30 〜 18:45）
         if hour >= 5.5 && hour <= 18.75 {
             let p = (hour - 5.5) / (18.75 - 5.5) // 0.0 (東) ... 0.5 (正午) ... 1.0 (西)
-            let sunX = size.width * (0.08 + 0.84 * p)
+            let sunX = viewportOffsetX + viewportWidth * (0.08 + 0.84 * p)
             let elevation = sin(p * .pi)         // 0 ... 1 ... 0
             let sunY = 48.0 + elevation * 135.0
             let sunCenter = CGPoint(x: sunX, y: sunY)
@@ -3504,7 +3511,7 @@ extension MiniTownEngine {
         if isNightSky {
             let nightHours = hour >= 19.0 ? (hour - 19.0) : (hour + 5.0)
             let p = max(0, min(1, nightHours / 10.25))
-            let moonX = size.width * (0.12 + 0.76 * p)
+            let moonX = viewportOffsetX + viewportWidth * (0.12 + 0.76 * p)
             let elevation = sin(p * .pi)
             let moonY = 58.0 + elevation * 120.0
             let moonCenter = CGPoint(x: moonX, y: moonY)
