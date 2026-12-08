@@ -7,38 +7,47 @@ extension MiniTownEngine {
         globalOpacity: CGFloat,
         weather: WeatherType,
         timeMode: TownTimeMode,
+        viewportOffsetX: CGFloat = 0,
+        viewportWidth: CGFloat? = nil,
         groundSnowHeight: (CGFloat) -> CGFloat
     ) {
         let alpha = min(1.0, globalOpacity)
         guard alpha > 0.01 else { return }
+
+        let viewW = viewportWidth ?? size.width
+        guard viewW > 1 else { return }
+        let visMinX = viewportOffsetX - 90
+        let visMaxX = viewportOffsetX + viewW + 90
 
         let displayHour = currentDisplayHour(for: timeMode)
         let lighting = smoothedLighting ?? sampleLighting(hour: displayHour, weather: weather)
         let profile = dayCycleProfile(for: timeMode)
 
         ctx.saveGState()
+        // ワールド座標からこのモニターのローカル座標へ平行移動
+        ctx.translateBy(x: -viewportOffsetX, y: 0)
 
         // 0. 時間連動の地平線グロー・太陽・月（画面下部に控えめに溶ける空）
         drawSkyAndCelestial(hour: displayHour, weather: weather, in: ctx, alpha: alpha)
 
-        // 1〜4. 建物・煙突・木・街灯(静的レイヤー。変化があったときだけ再生成)
+        // 1〜4. 建物・煙突・木・街灯(静的レイヤー。モニターごとに自分のビューポート幅だけキャッシュ)
         var hasher = Hasher()
         hasher.combine(staticVersion)
         hasher.combine(Int(alpha * 100))
-        hasher.combine(Int(size.width))
+        hasher.combine(Int(viewportOffsetX))
+        hasher.combine(Int(viewW))
         for v in [lighting.buildingTintR, lighting.buildingTintG, lighting.buildingTintB,
                   lighting.windowLightAlpha, lighting.litWindowFraction, lighting.lampGlowAlpha] {
             hasher.combine(Int(v * 40))
         }
-        for b in buildings { hasher.combine(Int(b.snowDepth * 4)) }
-        for t in trees { hasher.combine(Int(t.snowDepth * 4)) }
+        for b in buildings where b.x + b.width >= visMinX && b.x <= visMaxX { hasher.combine(Int(b.snowDepth * 4)) }
+        for t in trees where t.x >= visMinX && t.x <= visMaxX { hasher.combine(Int(t.snowDepth * 4)) }
         let key = hasher.finalize()
+        let cacheSlot = Int(viewportOffsetX)
 
-        if staticImage == nil || key != staticKey {
-            staticKey = key
-            // CGLayer は描画命令を再生してしまうので、ビットマップに焼いて貼るだけにする
+        if staticCache[cacheSlot]?.key != key {
             let scale = max(1, ctx.convertToDeviceSpace(CGSize(width: 1, height: 1)).width)
-            let pxW = Int(size.width * scale)
+            let pxW = Int(viewW * scale)
             let pxH = Int(150 * scale)
             if let lctx = CGContext(
                 data: nil, width: pxW, height: pxH, bitsPerComponent: 8, bytesPerRow: 0,
@@ -46,7 +55,8 @@ extension MiniTownEngine {
                 bitmapInfo: CGImageAlphaInfo.premultipliedFirst.rawValue
             ) {
                 lctx.scaleBy(x: scale, y: scale)
-                for b in buildings where b.depthLayer == 0 {
+                lctx.translateBy(x: -viewportOffsetX, y: 0)
+                for b in buildings where b.depthLayer == 0 && b.x + b.width >= visMinX && b.x <= visMaxX {
                     drawBuilding(b, in: lctx, alpha: alpha * 0.56, lighting: lighting)
                 }
                 // 空気遠近ヴェール（背景と前景の奥行きを柔らかく分離）
@@ -61,23 +71,25 @@ extension MiniTownEngine {
                     colors: [hazeColor.cgColor, hazeColor.withAlphaComponent(0).cgColor] as CFArray,
                     locations: [0, 1]
                 ) {
-                    lctx.drawLinearGradient(hGrad, start: CGPoint(x: size.width * 0.5, y: 0), end: CGPoint(x: size.width * 0.5, y: 115), options: [])
+                    lctx.drawLinearGradient(hGrad, start: CGPoint(x: viewportOffsetX + viewW * 0.5, y: 0), end: CGPoint(x: viewportOffsetX + viewW * 0.5, y: 115), options: [])
                 }
-                for b in buildings where b.depthLayer == 1 {
+                for b in buildings where b.depthLayer == 1 && b.x + b.width >= visMinX && b.x <= visMaxX {
                     drawBuilding(b, in: lctx, alpha: alpha * 0.86, lighting: lighting)
                     if b.hasChimney { drawChimney(b, in: lctx, alpha: alpha * 0.86, lighting: lighting) }
                 }
-                for tree in trees {
+                for tree in trees where tree.x >= visMinX && tree.x <= visMaxX {
                     drawTree(tree, in: lctx, alpha: alpha * 0.85)
                 }
-                for lamp in lamps {
+                for lamp in lamps where lamp.x >= visMinX && lamp.x <= visMaxX {
                     drawStreetLamp(lamp, in: lctx, alpha: alpha, glowStrength: lighting.lampGlowAlpha)
                 }
-                staticImage = lctx.makeImage()
+                if let img = lctx.makeImage() {
+                    staticCache[cacheSlot] = (key: key, image: img)
+                }
             }
         }
-        if let img = staticImage {
-            ctx.draw(img, in: CGRect(x: 0, y: 0, width: size.width, height: 150))
+        if let img = staticCache[cacheSlot]?.image {
+            ctx.draw(img, in: CGRect(x: viewportOffsetX, y: 0, width: viewW, height: 150))
         }
 
         // 2.1. ネオン街の看板（夕方〜深夜に点灯、かすかな明滅つき・文字なし）

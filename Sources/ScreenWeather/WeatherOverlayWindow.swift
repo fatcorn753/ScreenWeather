@@ -5,9 +5,16 @@ final class WeatherOverlayWindow: NSPanel {
     let canvasView: WeatherCanvasView
     let targetScreen: NSScreen
 
-    init(screen: NSScreen, state: WeatherState) {
+    init(screen: NSScreen, state: WeatherState, sharedTown: MiniTownEngine? = nil, isTownOwner: Bool = true, townOffsetX: CGFloat = 0) {
         self.targetScreen = screen
-        self.canvasView = WeatherCanvasView(frame: CGRect(origin: .zero, size: screen.frame.size), screen: screen, state: state)
+        self.canvasView = WeatherCanvasView(
+            frame: CGRect(origin: .zero, size: screen.frame.size),
+            screen: screen,
+            state: state,
+            sharedTown: sharedTown,
+            isTownOwner: isTownOwner,
+            townOffsetX: townOffsetX
+        )
 
         super.init(
             contentRect: screen.frame,
@@ -60,7 +67,7 @@ final class WeatherCanvasView: NSView {
     private var fullscreenVisibility: CGFloat = 1.0
     private var snowSprite: CGImage?
 
-    init(frame frameRect: NSRect, screen: NSScreen, state: WeatherState) {
+    init(frame frameRect: NSRect, screen: NSScreen, state: WeatherState, sharedTown: MiniTownEngine? = nil, isTownOwner: Bool = true, townOffsetX: CGFloat = 0) {
         self.screen = screen
         self.state = state
         super.init(frame: frameRect)
@@ -68,6 +75,12 @@ final class WeatherCanvasView: NSView {
         wantsLayer = true
         layer?.isOpaque = false
         layer?.backgroundColor = NSColor.clear.cgColor
+        if let sharedTown {
+            engine.town = sharedTown
+            engine.managesOwnTownSize = false
+        }
+        engine.isTownOwner = isTownOwner
+        engine.townOffsetX = townOffsetX
         engine.resize(to: frameRect.size)
         snowSprite = Self.makeSnowSprite()
         startLoop()
@@ -236,14 +249,20 @@ final class WeatherCanvasView: NSView {
             drawLightning(in: ctx, globalOpacity: globalOpacity)
         }
 
-        // 3.5. Bottom miniature town & pedestrians
+        // 3.5. Bottom miniature town & pedestrians (supports multi-display continuous world)
         if state.townEnabled {
+            let offsetX = engine.townOffsetX
             engine.town.draw(
                 in: ctx,
                 globalOpacity: globalOpacity,
                 weather: state.weather,
                 timeMode: state.townTimeMode,
-                groundSnowHeight: { [weak engine] x in engine?.groundSnowHeight(at: x) ?? 0 }
+                viewportOffsetX: offsetX,
+                viewportWidth: rect.width,
+                groundSnowHeight: { [weak engine] worldX in
+                    guard let engine else { return 0 }
+                    return engine.groundSnowHeight(at: worldX - offsetX)
+                }
             )
         }
 

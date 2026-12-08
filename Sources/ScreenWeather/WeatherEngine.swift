@@ -191,8 +191,14 @@ final class WeatherEngine {
     private(set) var umbrellaSurfaceDrops: [UmbrellaSurfaceDrop] = []
     private(set) var umbrellaDrips: [UmbrellaDrip] = []
 
-    // Bottom miniature town & pedestrians
-    let town = MiniTownEngine()
+    // Bottom miniature town & pedestrians (can be shared across multiple displays)
+    var town = MiniTownEngine()
+    var isTownOwner: Bool = true
+    var townOffsetX: CGFloat = 0
+    var managesOwnTownSize: Bool = true
+    var globalUmbrellaProvider: (() -> UmbrellaState)?
+    var globalGroundSnowProvider: ((CGFloat) -> CGFloat)?
+    var globalScoopSnowHandler: ((CGFloat, CGFloat) -> Void)?
 
     // Ground snow heightmap
     let groundBucketWidth: CGFloat = 8
@@ -224,7 +230,9 @@ final class WeatherEngine {
             if groundSnow.count != bucketCount {
                 groundSnow = Array(repeating: 0, count: bucketCount)
             }
-            town.resize(to: newSize)
+            if isTownOwner && managesOwnTownSize {
+                town.resize(to: newSize)
+            }
         }
     }
 
@@ -443,15 +451,24 @@ final class WeatherEngine {
         updateMeteors(dt: dt, settings: settings, areaScale: areaScale)
         updateGlassDrops(dt: dt, settings: settings, areaScale: areaScale)
 
-        // 7. Update miniature town
-        if settings.townEnabled {
+        // 7. Update miniature town (only the owner display steps the shared town once per frame)
+        if settings.townEnabled && isTownOwner {
+            let worldUmbrella = globalUmbrellaProvider?() ?? umbrella
             town.step(
                 dt: dt,
                 settings: settings,
-                umbrella: umbrella,
-                groundSnowHeight: { [weak self] x in self?.groundSnowHeight(at: x) ?? 0 },
-                onScoopSnow: { [weak self] x, dir in
-                    self?.scoopAndThrowSnow(at: x, direction: dir)
+                umbrella: worldUmbrella,
+                groundSnowHeight: { [weak self] worldX in
+                    guard let self else { return 0 }
+                    return self.globalGroundSnowProvider?(worldX) ?? self.groundSnowHeight(at: worldX - self.townOffsetX)
+                },
+                onScoopSnow: { [weak self] worldX, dir in
+                    guard let self else { return }
+                    if let handler = self.globalScoopSnowHandler {
+                        handler(worldX, dir)
+                    } else {
+                        self.scoopAndThrowSnow(at: worldX - self.townOffsetX, direction: dir)
+                    }
                 }
             )
         }
@@ -556,7 +573,7 @@ final class WeatherEngine {
 
             // Town roof collision (subtle rain splashes on miniature roofs)
             if !hit && settings.townEnabled && drop.interactsWithWindows && drop.y < 110 {
-                if let roofY = town.roofY(at: drop.x), prevY >= roofY && drop.y <= roofY {
+                if let roofY = town.roofY(at: drop.x + townOffsetX), prevY >= roofY && drop.y <= roofY {
                     hit = true
                     hitPoint = CGPoint(x: drop.x, y: roofY)
                 }
@@ -811,7 +828,7 @@ final class WeatherEngine {
         return groundSnow[idx]
     }
 
-    private func scoopAndThrowSnow(at x: CGFloat, direction: CGFloat) {
+    func scoopAndThrowSnow(at x: CGFloat, direction: CGFloat) {
         guard !groundSnow.isEmpty else { return }
         let centerIdx = max(0, min(groundSnow.count - 1, Int(x / groundBucketWidth)))
         let scoopAmount: CGFloat = 3.2

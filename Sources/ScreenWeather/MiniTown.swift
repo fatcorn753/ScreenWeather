@@ -28,10 +28,9 @@ final class MiniTownEngine {
     var windNow: CGFloat = 0
     private var picnicCooldown: CGFloat = 3.0
     var celestialVisible = true
-    // 建物・木・街灯は変化が少ないのでレイヤーにキャッシュし、変わったときだけ描き直す
+    // 建物・木・街灯は変化が少ないのでモニターごとのビューポート単位でキャッシュし、変わったときだけ描き直す
     var staticVersion = 0
-    var staticImage: CGImage?
-    var staticKey = 0
+    var staticCache: [Int: (key: Int, image: CGImage)] = [:]
 
     private var windowToggleTimer: CGFloat = 0
     private var snowmanSpawnCooldown: CGFloat = 4.0
@@ -1672,6 +1671,7 @@ final class MiniTownEngine {
 
     private func generateTown(width: CGFloat) {
         staticVersion += 1
+        staticCache.removeAll()
         buildings.removeAll()
         lamps.removeAll()
         trees.removeAll()

@@ -9,6 +9,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var statusItem: NSStatusItem!
     private var popover: NSPopover!
     private var overlayWindows: [WeatherOverlayWindow] = []
+    private let sharedTown = MiniTownEngine()
     private var cancellables = Set<AnyCancellable>()
     private var hotKey: GlobalHotKey?
     private var liveWeatherTimer: Timer?
@@ -210,22 +211,95 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     private func setupOverlays() {
-        let screens = NSScreen.screens
+        // Sort displays left-to-right so one continuous town spans across all monitors
+        let screens = NSScreen.screens.sorted { $0.frame.minX < $1.frame.minX }
+        guard !screens.isEmpty else { return }
+
+        // Tear down any disconnected screens
         for window in overlayWindows where !screens.contains(where: { $0.frame == window.targetScreen.frame }) {
             window.canvasView.stopLoop()
             window.orderOut(nil)
             window.close()
         }
         overlayWindows.removeAll { w in !screens.contains(where: { $0.frame == w.targetScreen.frame }) }
-        for screen in screens where !overlayWindows.contains(where: { $0.targetScreen.frame == screen.frame }) {
-            let window = WeatherOverlayWindow(screen: screen, state: state)
+
+        // Resize the single shared town to the combined width of all displays
+        let totalWidth = screens.reduce(CGFloat(0)) { $0 + $1.frame.width }
+        let maxHeight = screens.map { $0.frame.height }.max() ?? 900
+        sharedTown.resize(to: CGSize(width: totalWidth, height: maxHeight))
+
+        var orderedWindows: [WeatherOverlayWindow] = []
+        var offsetX: CGFloat = 0
+
+        for (idx, screen) in screens.enumerated() {
+            let isOwner = (idx == 0)
+            let window: WeatherOverlayWindow
+            if let existing = overlayWindows.first(where: { $0.targetScreen.frame == screen.frame }) {
+                window = existing
+                window.canvasView.engine.town = sharedTown
+                window.canvasView.engine.managesOwnTownSize = false
+                window.canvasView.engine.isTownOwner = isOwner
+                window.canvasView.engine.townOffsetX = offsetX
+            } else {
+                window = WeatherOverlayWindow(
+                    screen: screen,
+                    state: state,
+                    sharedTown: sharedTown,
+                    isTownOwner: isOwner,
+                    townOffsetX: offsetX
+                )
+            }
+
             if state.isAppEnabled {
+                window.canvasView.startLoopIfNeeded()
                 window.orderFrontRegardless()
             } else {
                 window.canvasView.stopLoop()
                 window.orderOut(nil)
             }
-            overlayWindows.append(window)
+
+            orderedWindows.append(window)
+            offsetX += screen.frame.width
+        }
+
+        overlayWindows = orderedWindows
+
+        // Wire multi-display umbrella & snow providers to the owner engine
+        if let ownerEngine = overlayWindows.first?.canvasView.engine {
+            ownerEngine.globalUmbrellaProvider = { [weak self] in
+                guard let self else { return UmbrellaState() }
+                for win in self.overlayWindows {
+                    let u = win.canvasView.engine.umbrella
+                    if u.isActive {
+                        var worldU = u
+                        worldU.position.x += win.canvasView.engine.townOffsetX
+                        return worldU
+                    }
+                }
+                return UmbrellaState()
+            }
+            ownerEngine.globalGroundSnowProvider = { [weak self] worldX in
+                guard let self else { return 0 }
+                for win in self.overlayWindows {
+                    let ox = win.canvasView.engine.townOffsetX
+                    let w = win.targetScreen.frame.width
+                    if worldX >= ox && worldX <= ox + w {
+                        return win.canvasView.engine.groundSnowHeight(at: worldX - ox)
+                    }
+                }
+                return 0
+            }
+            ownerEngine.globalScoopSnowHandler = { [weak self] worldX, dir in
+                guard let self else { return }
+                for win in self.overlayWindows {
+                    let ox = win.canvasView.engine.townOffsetX
+                    let w = win.targetScreen.frame.width
+                    if worldX >= ox && worldX <= ox + w {
+                        win.canvasView.engine.scoopAndThrowSnow(at: worldX - ox, direction: dir)
+                        return
+                    }
+                }
+            }
         }
     }
 
