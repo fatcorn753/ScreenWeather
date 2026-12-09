@@ -283,7 +283,7 @@ final class MiniTownEngine {
         // 2. Occasionally toggle a random building window light for living-city feel
         windowToggleTimer -= dt
         if windowToggleTimer <= 0 {
-            windowToggleTimer = CGFloat.random(in: 1.5...4.0)
+            windowToggleTimer = CGFloat.random(in: 7.5...14.0)
             if let bIdx = buildings.indices.randomElement(), !buildings[bIdx].windows.isEmpty {
                 if let wIdx = buildings[bIdx].windows.indices.randomElement() {
                     buildings[bIdx].windows[wIdx].isLit.toggle()

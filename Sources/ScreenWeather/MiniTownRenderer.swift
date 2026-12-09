@@ -2,6 +2,9 @@ import AppKit
 import CoreGraphics
 
 extension MiniTownEngine {
+    /// 毎フレーム CGColorSpace を作り直さないための共有色空間
+    private static let sharedRGB = CGColorSpaceCreateDeviceRGB()
+
     func draw(
         in ctx: CGContext,
         globalOpacity: CGFloat,
@@ -51,7 +54,7 @@ extension MiniTownEngine {
         hasher.combine(Int(viewW))
         for v in [lighting.buildingTintR, lighting.buildingTintG, lighting.buildingTintB,
                   lighting.windowLightAlpha, lighting.litWindowFraction, lighting.lampGlowAlpha] {
-            hasher.combine(Int(v * 40))
+            hasher.combine(Int(v * 18))
         }
         for b in buildings where b.x + b.width >= visMinX && b.x <= visMaxX { hasher.combine(Int(b.snowDepth * 4)) }
         for t in trees where t.x >= visMinX && t.x <= visMaxX { hasher.combine(Int(t.snowDepth * 4)) }
@@ -64,7 +67,7 @@ extension MiniTownEngine {
             let pxH = Int(150 * scale)
             if let lctx = CGContext(
                 data: nil, width: pxW, height: pxH, bitsPerComponent: 8, bytesPerRow: 0,
-                space: CGColorSpace(name: CGColorSpace.sRGB) ?? CGColorSpaceCreateDeviceRGB(),
+                space: CGColorSpace(name: CGColorSpace.sRGB) ?? MiniTownEngine.sharedRGB,
                 bitmapInfo: CGImageAlphaInfo.premultipliedFirst.rawValue
             ) {
                 lctx.scaleBy(x: scale, y: scale)
@@ -80,7 +83,7 @@ extension MiniTownEngine {
                     alpha: 0.14 * alpha
                 )
                 if let hGrad = CGGradient(
-                    colorsSpace: CGColorSpaceCreateDeviceRGB(),
+                    colorsSpace: MiniTownEngine.sharedRGB,
                     colors: [hazeColor.cgColor, hazeColor.withAlphaComponent(0).cgColor] as CFArray,
                     locations: [0, 1]
                 ) {
@@ -107,17 +110,19 @@ extension MiniTownEngine {
 
         // 2.1. ネオン街の看板（夕方〜深夜に点灯、かすかな明滅つき・文字なし）
         if currentTheme == .neon && !neonSigns.isEmpty {
-            drawNeonSigns(in: ctx, alpha: alpha, lighting: lighting)
+            drawNeonSigns(visMinX: visMinX, visMaxX: visMaxX, in: ctx, alpha: alpha, lighting: lighting)
         }
 
-        // 2.2. 物干し・煙・カフェ店先(ドア開閉＆窓越しのお客さん)
+        // 2.2. 物干し・煙・カフェ店先(ドア開閉＆窓越しのお客さん) — ビューポート内のみ描画
         for idx in buildings.indices where buildings[idx].depthLayer == 1 {
             let b = buildings[idx]
+            guard b.x + b.width >= visMinX && b.x <= visMaxX else { continue }
             if b.hasClothesline {
                 drawClothesline(b, in: ctx, alpha: alpha * 0.86)
             }
             if b.hasShop {
-                let inShopCount = people.filter { $0.isInShop && $0.shopBuildingIndex == idx }.count
+                var inShopCount = 0
+                for p in people where p.isInShop && p.shopBuildingIndex == idx { inShopCount += 1 }
                 let isOpen: Bool = {
                     switch b.shopKind {
                     case .izakaya: return profile.izakayaOpen
@@ -142,14 +147,14 @@ extension MiniTownEngine {
         if birdDayAlpha > 0.02 {
             drawWireBirds(visMinX: visMinX, visMaxX: visMaxX, in: ctx, alpha: alpha * birdDayAlpha)
         }
-        drawSmoke(in: ctx, alpha: alpha)
+        drawSmoke(visMinX: visMinX, visMaxX: visMaxX, in: ctx, alpha: alpha)
         ctx.setAlpha(1)
 
-        // 3.5. お花見のレジャーシート・落ち葉の山・雨の水たまり＆波紋
-        for spot in picnics {
+        // 3.5. お花見のレジャーシート・落ち葉の山・雨の水たまり＆波紋（ビューポート内のみ）
+        for spot in picnics where spot.x >= visMinX && spot.x <= visMaxX {
             drawPicnicSheet(spot, in: ctx, alpha: alpha)
         }
-        for pile in leafPiles {
+        for pile in leafPiles where pile.x >= visMinX && pile.x <= visMaxX {
             drawLeafPile(pile, in: ctx, alpha: alpha)
         }
         if puddleAmount > 0.03 {
@@ -162,7 +167,7 @@ extension MiniTownEngine {
                 alpha: alpha,
                 lighting: lighting
             )
-            drawPuddlesAndRipples(in: ctx, alpha: alpha, lighting: lighting)
+            drawPuddlesAndRipples(visMinX: visMinX, visMaxX: visMaxX, in: ctx, alpha: alpha, lighting: lighting)
         }
 
         // 4.5. 路面電車の電停 & 街角のポール時計 & 小さな信号機 & 自販機 & ベンチ & 朝のゴミ出し & 深夜のラーメン屋台
@@ -198,28 +203,28 @@ extension MiniTownEngine {
         }
 
         // 5. Occasional tram
-        if tram.active {
+        if tram.active && tram.x >= visMinX - 60 && tram.x <= visMaxX + 60 {
             drawTram(tram, in: ctx, alpha: alpha, lighting: lighting)
         }
 
-        // 6. Miniature cars & cyclists with headlights
-        for car in cars where !car.isOffDuty {
+        // 6. Miniature cars & cyclists with headlights (ビューポート内のみ)
+        for car in cars where !car.isOffDuty && car.x >= visMinX - 50 && car.x <= visMaxX + 50 {
             drawCar(car, in: ctx, alpha: alpha, lighting: lighting)
         }
-        for cyclist in cyclists where cyclist.active {
+        for cyclist in cyclists where cyclist.active && cyclist.x >= visMinX - 30 && cyclist.x <= visMaxX + 30 {
             let cycGround = min(14, groundSnowHeight(cyclist.x) * 0.55)
             drawCyclist(cyclist, groundY: cycGround, in: ctx, alpha: alpha, lighting: lighting, weather: weather)
         }
 
         // 6.5. Mini snowmen built by townspeople
-        for sm in snowmen {
+        for sm in snowmen where sm.x >= visMinX && sm.x <= visMaxX {
             let groundY = min(14, groundSnowHeight(sm.x) * 0.55)
             drawSnowman(sm, groundY: groundY, in: ctx, alpha: alpha)
         }
 
         // 7. Walking people (bright-time & moonlight subtle rim + rainy couple sharing an umbrella)
         let daylightRim = smoothedDaylightRim
-        for person in people where !person.isOffDuty && !person.isMergedIntoCouple && !person.isRiding && !person.isInShop && person.fade > 0.01 {
+        for person in people where !person.isOffDuty && !person.isMergedIntoCouple && !person.isRiding && !person.isInShop && person.fade > 0.01 && person.x >= visMinX - 24 && person.x <= visMaxX + 24 {
             let groundY = min(14, groundSnowHeight(person.x) * 0.65)
             let personAlpha = alpha * person.fade
             if person.hasDog {
@@ -245,7 +250,7 @@ extension MiniTownEngine {
         }
 
         // 7.5. ネオン街のキャッチ（呼び込み）
-        for tout in touts where tout.fade > 0.02 {
+        for tout in touts where tout.fade > 0.02 && tout.x >= visMinX && tout.x <= visMaxX {
             let gy = min(14, groundSnowHeight(tout.x) * 0.65)
             drawTout(tout, groundY: gy, in: ctx, alpha: alpha * tout.fade, daylightRim: daylightRim)
         }
@@ -404,7 +409,7 @@ extension MiniTownEngine {
 
         // Soft warm light halo (stronger in evening/night)
         if glowStrength > 0.05 {
-            let colorSpace = CGColorSpaceCreateDeviceRGB()
+            let colorSpace = MiniTownEngine.sharedRGB
             let glowColors = [
                 NSColor(calibratedRed: 1.0, green: 0.88, blue: 0.58, alpha: 0.38 * alpha * glowStrength).cgColor,
                 NSColor(calibratedRed: 1.0, green: 0.82, blue: 0.45, alpha: 0.11 * alpha * glowStrength).cgColor,
@@ -456,7 +461,7 @@ extension MiniTownEngine {
             ctx.saveGState()
             ctx.addPath(beamPath)
             ctx.clip()
-            let cs = CGColorSpaceCreateDeviceRGB()
+            let cs = MiniTownEngine.sharedRGB
             let colors = [
                 NSColor(calibratedRed: 1.0, green: 0.96, blue: 0.78, alpha: 0.34 * alpha * lighting.headlightAlpha).cgColor,
                 NSColor(calibratedRed: 1.0, green: 0.95, blue: 0.72, alpha: 0.0).cgColor
@@ -501,7 +506,7 @@ extension MiniTownEngine {
             let beaconY = baseY + h * 0.86
             let pulse = 0.35 + 0.65 * abs(sin(clock * 7.8))
             if let oGrad = CGGradient(
-                colorsSpace: CGColorSpaceCreateDeviceRGB(),
+                colorsSpace: MiniTownEngine.sharedRGB,
                 colors: [
                     NSColor(calibratedRed: 1.0, green: 0.66, blue: 0.14, alpha: 0.55 * pulse * alpha).cgColor,
                     NSColor(calibratedRed: 1.0, green: 0.58, blue: 0.10, alpha: 0).cgColor
@@ -557,7 +562,7 @@ extension MiniTownEngine {
             let barY = baseY + h * 0.96
             let pulse = 0.35 + 0.65 * abs(sin(clock * 8.5))
             if let rGrad = CGGradient(
-                colorsSpace: CGColorSpaceCreateDeviceRGB(),
+                colorsSpace: MiniTownEngine.sharedRGB,
                 colors: [
                     NSColor(calibratedRed: 1.0, green: 0.14, blue: 0.18, alpha: 0.62 * pulse * alpha).cgColor,
                     NSColor(calibratedRed: 1.0, green: 0.10, blue: 0.14, alpha: 0.18 * pulse * alpha).cgColor,
@@ -577,7 +582,7 @@ extension MiniTownEngine {
             let lanternY = baseY + h * 0.96
             let glow = max(0.35, lighting.headlightAlpha)
             if glow > 0.2, let lGrad = CGGradient(
-                colorsSpace: CGColorSpaceCreateDeviceRGB(),
+                colorsSpace: MiniTownEngine.sharedRGB,
                 colors: [
                     NSColor(calibratedRed: 1.0, green: 0.88, blue: 0.42, alpha: 0.42 * glow * alpha).cgColor,
                     NSColor(calibratedRed: 1.0, green: 0.84, blue: 0.32, alpha: 0).cgColor
@@ -606,7 +611,7 @@ extension MiniTownEngine {
         if car.isBraking {
             let brakeCenter = CGPoint(x: rearX, y: baseY + h * 0.42)
             if let bGrad = CGGradient(
-                colorsSpace: CGColorSpaceCreateDeviceRGB(),
+                colorsSpace: MiniTownEngine.sharedRGB,
                 colors: [
                     NSColor(calibratedRed: 1.0, green: 0.14, blue: 0.14, alpha: 0.55 * alpha).cgColor,
                     NSColor(calibratedRed: 1.0, green: 0.10, blue: 0.10, alpha: 0).cgColor
@@ -627,7 +632,7 @@ extension MiniTownEngine {
             let hY = baseY + h * 0.28
             for hx in [frontX, rearX] {
                 if let hGrad = CGGradient(
-                    colorsSpace: CGColorSpaceCreateDeviceRGB(),
+                    colorsSpace: MiniTownEngine.sharedRGB,
                     colors: [
                         NSColor(calibratedRed: 1.0, green: 0.64, blue: 0.10, alpha: 0.62 * alpha).cgColor,
                         NSColor(calibratedRed: 1.0, green: 0.56, blue: 0.08, alpha: 0).cgColor
@@ -667,7 +672,7 @@ extension MiniTownEngine {
             ctx.saveGState()
             ctx.addPath(beamPath)
             ctx.clip()
-            let cs = CGColorSpaceCreateDeviceRGB()
+            let cs = MiniTownEngine.sharedRGB
             let colors = [
                 NSColor(calibratedRed: 1.0, green: 0.95, blue: 0.72, alpha: 0.32 * alpha * lighting.headlightAlpha).cgColor,
                 NSColor(calibratedRed: 1.0, green: 0.95, blue: 0.72, alpha: 0.0).cgColor
@@ -1003,7 +1008,7 @@ extension MiniTownEngine {
             let glowStrength = 0.35 + 0.65 * nightGlow
             let glowCenter = CGPoint(x: phoneX - p.direction * 0.8, y: phoneY + 1.4)
             if let grad = CGGradient(
-                colorsSpace: CGColorSpaceCreateDeviceRGB(),
+                colorsSpace: MiniTownEngine.sharedRGB,
                 colors: [
                     NSColor(calibratedRed: 0.70, green: 0.88, blue: 1.0, alpha: 0.46 * glowStrength * alpha).cgColor,
                     NSColor(calibratedRed: 0.62, green: 0.84, blue: 1.0, alpha: 0.14 * glowStrength * alpha).cgColor,
@@ -1418,12 +1423,12 @@ extension MiniTownEngine {
         let px = 64
         guard let c = CGContext(
             data: nil, width: px, height: px, bitsPerComponent: 8, bytesPerRow: 0,
-            space: CGColorSpace(name: CGColorSpace.sRGB) ?? CGColorSpaceCreateDeviceRGB(),
+            space: CGColorSpace(name: CGColorSpace.sRGB) ?? MiniTownEngine.sharedRGB,
             bitmapInfo: CGImageAlphaInfo.premultipliedFirst.rawValue
         ) else { return nil }
         let col = { (a: CGFloat) in CGColor(red: 0.86, green: 0.87, blue: 0.92, alpha: a) }
         guard let g = CGGradient(
-            colorsSpace: CGColorSpaceCreateDeviceRGB(),
+            colorsSpace: MiniTownEngine.sharedRGB,
             colors: [col(0.9), col(0.45), col(0.0)] as CFArray,
             locations: [0.0, 0.5, 1.0]
         ) else { return nil }
@@ -1448,7 +1453,7 @@ extension MiniTownEngine {
         // 暖炉の温もり: 夕方・夜はほのかな明かりが漏れる
         let warm = lighting.windowLightAlpha * 0.16
         if warm > 0.03, let grad = CGGradient(
-            colorsSpace: CGColorSpaceCreateDeviceRGB(),
+            colorsSpace: MiniTownEngine.sharedRGB,
             colors: [
                 NSColor(calibratedRed: 1.0, green: 0.78, blue: 0.45, alpha: warm * alpha).cgColor,
                 NSColor(calibratedRed: 1.0, green: 0.74, blue: 0.40, alpha: 0).cgColor
@@ -1465,9 +1470,9 @@ extension MiniTownEngine {
         }
     }
 
-    private func drawSmoke(in ctx: CGContext, alpha: CGFloat) {
+    private func drawSmoke(visMinX: CGFloat, visMaxX: CGFloat, in ctx: CGContext, alpha: CGFloat) {
         guard !smoke.isEmpty, let sprite = MiniTownEngine.smokeSprite else { return }
-        for sp in smoke {
+        for sp in smoke where sp.x >= visMinX && sp.x <= visMaxX {
             let t = sp.age / sp.life
             let fadeIn = min(1, sp.age / 0.6)
             let a = sp.peak * alpha * fadeIn * pow(1 - t, 1.4)
@@ -1669,7 +1674,7 @@ extension MiniTownEngine {
 
         // 屋根の下の温かい待合照明
         if lighting.windowLightAlpha > 0.25, let grad = CGGradient(
-            colorsSpace: CGColorSpaceCreateDeviceRGB(),
+            colorsSpace: MiniTownEngine.sharedRGB,
             colors: [
                 NSColor(calibratedRed: 1.0, green: 0.87, blue: 0.58, alpha: 0.28 * alpha * lighting.windowLightAlpha).cgColor,
                 NSColor(calibratedRed: 1.0, green: 0.84, blue: 0.50, alpha: 0).cgColor
@@ -1895,7 +1900,7 @@ extension MiniTownEngine {
 
         // 焼き芋のほのかな熾火
         if pile.isBurning, let grad = CGGradient(
-            colorsSpace: CGColorSpaceCreateDeviceRGB(),
+            colorsSpace: MiniTownEngine.sharedRGB,
             colors: [
                 NSColor(calibratedRed: 1.0, green: 0.62, blue: 0.28, alpha: (0.24 + 0.05 * sin(pile.glowPhase)) * alpha).cgColor,
                 NSColor(calibratedRed: 1.0, green: 0.55, blue: 0.22, alpha: 0).cgColor
@@ -1971,7 +1976,7 @@ extension MiniTownEngine {
             // 夕方〜夜はカフェの前がふんわり明るく照らされる
             let warmGlow = max(0.36, lighting.windowLightAlpha)
             if let grad = CGGradient(
-                colorsSpace: CGColorSpaceCreateDeviceRGB(),
+                colorsSpace: MiniTownEngine.sharedRGB,
                 colors: [
                     NSColor(calibratedRed: 1.0, green: 0.84, blue: 0.50, alpha: 0.26 * warmGlow * alpha).cgColor,
                     NSColor(calibratedRed: 1.0, green: 0.80, blue: 0.45, alpha: 0).cgColor
@@ -2297,7 +2302,7 @@ extension MiniTownEngine {
             // 温かい琥珀色の灯りが店先に漏れる
             let warmGlow = max(0.55, lighting.windowLightAlpha)
             if let grad = CGGradient(
-                colorsSpace: CGColorSpaceCreateDeviceRGB(),
+                colorsSpace: MiniTownEngine.sharedRGB,
                 colors: [
                     NSColor(calibratedRed: 1.0, green: 0.74, blue: 0.36, alpha: 0.28 * warmGlow * alpha).cgColor,
                     NSColor(calibratedRed: 1.0, green: 0.66, blue: 0.28, alpha: 0).cgColor
@@ -2434,7 +2439,7 @@ extension MiniTownEngine {
 
         if isOpen {
             if let lGrad = CGGradient(
-                colorsSpace: CGColorSpaceCreateDeviceRGB(),
+                colorsSpace: MiniTownEngine.sharedRGB,
                 colors: [
                     NSColor(calibratedRed: 1.0, green: 0.28, blue: 0.18, alpha: 0.42 * alpha).cgColor,
                     NSColor(calibratedRed: 1.0, green: 0.24, blue: 0.14, alpha: 0.12 * alpha).cgColor,
@@ -2497,7 +2502,7 @@ extension MiniTownEngine {
         // 24時間灯る涼しげな青白い蛍光灯の光（夜や深夜に歩道へうっすら漏れる）
         let glowStrength = max(0.42, lighting.lampGlowAlpha)
         if let grad = CGGradient(
-            colorsSpace: CGColorSpaceCreateDeviceRGB(),
+            colorsSpace: MiniTownEngine.sharedRGB,
             colors: [
                 NSColor(calibratedRed: 0.72, green: 0.90, blue: 1.0, alpha: 0.25 * glowStrength * alpha).cgColor,
                 NSColor(calibratedRed: 0.68, green: 0.86, blue: 1.0, alpha: 0).cgColor
@@ -2658,7 +2663,7 @@ extension MiniTownEngine {
         // 24時間明るく歩道を照らすコンビニの白い蛍光灯ハロー
         let glowStrength = max(0.55, lighting.lampGlowAlpha)
         if let grad = CGGradient(
-            colorsSpace: CGColorSpaceCreateDeviceRGB(),
+            colorsSpace: MiniTownEngine.sharedRGB,
             colors: [
                 NSColor(calibratedRed: 0.96, green: 0.98, blue: 1.0, alpha: 0.30 * glowStrength * alpha).cgColor,
                 NSColor(calibratedRed: 0.90, green: 0.96, blue: 1.0, alpha: 0).cgColor
@@ -2764,7 +2769,7 @@ extension MiniTownEngine {
 
         // 入口まわりのやわらかなネオン光暈（夜〜深夜にふわっと灯る）
         if neonStrength > 0.04, let grad = CGGradient(
-            colorsSpace: CGColorSpaceCreateDeviceRGB(),
+            colorsSpace: MiniTownEngine.sharedRGB,
             colors: [
                 NSColor(calibratedHue: neonHue, saturation: 0.85, brightness: 1.0, alpha: 0.30 * neonStrength * alpha).cgColor,
                 NSColor(calibratedHue: neonHue, saturation: 0.80, brightness: 0.95, alpha: 0.08 * neonStrength * alpha).cgColor,
@@ -2850,7 +2855,7 @@ extension MiniTownEngine {
 
         // 点灯側ランプの小さな光暈
         if let lampGrad = CGGradient(
-            colorsSpace: CGColorSpaceCreateDeviceRGB(),
+            colorsSpace: MiniTownEngine.sharedRGB,
             colors: [
                 activeLampColor.withAlphaComponent(0.55 * (0.45 + 0.55 * neonStrength) * alpha).cgColor,
                 activeLampColor.withAlphaComponent(0).cgColor
@@ -2980,7 +2985,7 @@ extension MiniTownEngine {
         let glowG: CGFloat = 0.82 - 0.34 * moodPink
         let glowB: CGFloat = 0.54 + 0.20 * moodPink
         if !isDark, let winGrad = CGGradient(
-            colorsSpace: CGColorSpaceCreateDeviceRGB(),
+            colorsSpace: MiniTownEngine.sharedRGB,
             colors: [
                 NSColor(calibratedRed: glowR, green: glowG, blue: glowB, alpha: 0.34 * (0.45 + 0.55 * neonStrength) * alpha).cgColor,
                 NSColor(calibratedRed: glowR, green: glowG, blue: glowB, alpha: 0).cgColor
@@ -3109,7 +3114,7 @@ extension MiniTownEngine {
             // 消灯中：部屋の隅に小さなベッドサイドランプの淡い灯りだけ
             let lampC = CGPoint(x: winX + winW - 2.4, y: winY + 2.2)
             if let dimGrad = CGGradient(
-                colorsSpace: CGColorSpaceCreateDeviceRGB(),
+                colorsSpace: MiniTownEngine.sharedRGB,
                 colors: [
                     NSColor(calibratedRed: 1.0, green: 0.72, blue: 0.50, alpha: 0.36 * alpha).cgColor,
                     NSColor(calibratedRed: 1.0, green: 0.60, blue: 0.44, alpha: 0).cgColor
@@ -3238,7 +3243,7 @@ extension MiniTownEngine {
         if isLit {
             let glow = max(0.38, lighting.windowLightAlpha)
             if lighting.lampGlowAlpha > 0.15, let g = CGGradient(
-                colorsSpace: CGColorSpaceCreateDeviceRGB(),
+                colorsSpace: MiniTownEngine.sharedRGB,
                 colors: [
                     NSColor(calibratedRed: 1.0, green: 0.84, blue: 0.50, alpha: 0.22 * glow * alpha).cgColor,
                     NSColor(calibratedRed: 1.0, green: 0.78, blue: 0.42, alpha: 0).cgColor
@@ -3399,7 +3404,7 @@ extension MiniTownEngine {
             let flicker = 0.75 + 0.25 * sin(phase * 9.0)
             let tvGlow = CGPoint(x: tvX + 2.4, y: tvY + 2.3)
             if let grad = CGGradient(
-                colorsSpace: CGColorSpaceCreateDeviceRGB(),
+                colorsSpace: MiniTownEngine.sharedRGB,
                 colors: [
                     NSColor(calibratedRed: 0.72, green: 0.90, blue: 1.0, alpha: 0.52 * flicker * alpha).cgColor,
                     NSColor(calibratedRed: 0.62, green: 0.84, blue: 1.0, alpha: 0).cgColor
@@ -3524,7 +3529,7 @@ extension MiniTownEngine {
 
         let lampPos = CGPoint(x: rect.maxX - 3.2, y: rect.minY + 7.2)
         if let deskGrad = CGGradient(
-            colorsSpace: CGColorSpaceCreateDeviceRGB(),
+            colorsSpace: MiniTownEngine.sharedRGB,
             colors: [
                 NSColor(calibratedRed: 1.0, green: 0.88, blue: 0.54, alpha: 0.92 * alpha).cgColor,
                 NSColor(calibratedRed: 1.0, green: 0.80, blue: 0.44, alpha: 0.45 * alpha).cgColor,
@@ -3579,20 +3584,20 @@ extension MiniTownEngine {
     }
 
     /// ネオン街の看板（文字なし・縦型ネオン看板 & ハート型ネオン、夕方〜深夜に点灯＋かすかな明滅）
-    private func drawNeonSigns(in ctx: CGContext, alpha: CGFloat, lighting: TownLighting) {
+    private func drawNeonSigns(visMinX: CGFloat, visMaxX: CGFloat, in ctx: CGContext, alpha: CGFloat, lighting: TownLighting) {
         let neonIntensity = max(0, min(1, (lighting.lampGlowAlpha - 0.18) / 0.62))
         ctx.saveGState()
         ctx.setLineCap(.round)
         ctx.setLineJoin(.round)
 
-        for sign in neonSigns {
+        for sign in neonSigns where sign.x >= visMinX && sign.x <= visMaxX {
             // ときどき一瞬だけかすかに明滅するネオン管のゆらぎ
             let flickerWave = sin(clock * 16.0 + sign.flickerSeed * 9.0) * sin(clock * 2.9 + sign.flickerSeed)
             let flicker: CGFloat = flickerWave > 0.91 ? 0.52 : 1.0
             let glow = neonIntensity * flicker
 
             if glow > 0.04, let grad = CGGradient(
-                colorsSpace: CGColorSpaceCreateDeviceRGB(),
+                colorsSpace: MiniTownEngine.sharedRGB,
                 colors: [
                     NSColor(calibratedHue: sign.hue, saturation: 0.90, brightness: 1.0, alpha: 0.24 * glow * alpha).cgColor,
                     NSColor(calibratedHue: sign.hue, saturation: 0.85, brightness: 1.0, alpha: 0.0).cgColor
@@ -3751,7 +3756,7 @@ extension MiniTownEngine {
             ctx.saveGState()
             ctx.addPath(beamPath)
             ctx.clip()
-            let cs = CGColorSpaceCreateDeviceRGB()
+            let cs = MiniTownEngine.sharedRGB
             let colors = [
                 NSColor(calibratedRed: 1.0, green: 0.97, blue: 0.80, alpha: 0.30 * alpha * lighting.headlightAlpha).cgColor,
                 NSColor(calibratedRed: 1.0, green: 0.96, blue: 0.75, alpha: 0.0).cgColor
@@ -3894,7 +3899,7 @@ extension MiniTownEngine {
 
         // 夕方〜深夜は文字盤のまわりに淡い光暈
         if lighting.lampGlowAlpha > 0.2, let grad = CGGradient(
-            colorsSpace: CGColorSpaceCreateDeviceRGB(),
+            colorsSpace: MiniTownEngine.sharedRGB,
             colors: [
                 NSColor(calibratedRed: 1.0, green: 0.91, blue: 0.68, alpha: 0.26 * lighting.lampGlowAlpha * alpha).cgColor,
                 NSColor(calibratedRed: 1.0, green: 0.88, blue: 0.60, alpha: 0).cgColor
@@ -3961,7 +3966,7 @@ extension MiniTownEngine {
         in ctx: CGContext,
         alpha: CGFloat
     ) {
-        let cs = CGColorSpaceCreateDeviceRGB()
+        let cs = MiniTownEngine.sharedRGB
         let isOvercast = weather.isRainy || weather.isSnowy
 
         // 1. 地平線の淡い空グラデーション（滑らかに補間された RGBA を使用）
@@ -4056,12 +4061,12 @@ extension MiniTownEngine {
     }
 
     /// 雨の日に歩道に現れる水たまり（街灯やカフェの淡い反射＋同心円の波紋）
-    private func drawPuddlesAndRipples(in ctx: CGContext, alpha: CGFloat, lighting: TownLighting) {
+    private func drawPuddlesAndRipples(visMinX: CGFloat, visMaxX: CGFloat, in ctx: CGContext, alpha: CGFloat, lighting: TownLighting) {
         let a = puddleAmount * alpha
         guard a > 0.02 else { return }
 
         ctx.saveGState()
-        for p in puddles {
+        for p in puddles where p.x >= visMinX && p.x <= visMaxX {
             let w = p.width * (0.45 + 0.55 * puddleAmount)
             let h: CGFloat = 3.2
             let rect = CGRect(x: p.x - w * 0.5, y: 0.2, width: w, height: h)
@@ -4254,7 +4259,7 @@ extension MiniTownEngine {
                 let by = lm.height + 1.0
                 let beaconAlpha = pulse * lighting.lampGlowAlpha * alpha
                 if let bGrad = CGGradient(
-                    colorsSpace: CGColorSpaceCreateDeviceRGB(),
+                    colorsSpace: MiniTownEngine.sharedRGB,
                     colors: [
                         NSColor(calibratedRed: 1.0, green: 0.18, blue: 0.22, alpha: 0.42 * beaconAlpha).cgColor,
                         NSColor(calibratedRed: 1.0, green: 0.14, blue: 0.18, alpha: 0).cgColor
@@ -4425,7 +4430,7 @@ extension MiniTownEngine {
         // 点灯レンズの小さな光暈
         let glowStrength = 0.45 + 0.55 * lighting.lampGlowAlpha
         if let grad = CGGradient(
-            colorsSpace: CGColorSpaceCreateDeviceRGB(),
+            colorsSpace: MiniTownEngine.sharedRGB,
             colors: [
                 activeCol.withAlphaComponent(0.45 * glowStrength * alpha).cgColor,
                 activeCol.withAlphaComponent(0).cgColor
@@ -4496,7 +4501,7 @@ extension MiniTownEngine {
         let rightOn = flashing && sin(cr.flashPhase) < 0
         for (pt, isOn) in [(leftLamp, leftOn), (rightLamp, rightOn)] {
             if isOn, let grad = CGGradient(
-                colorsSpace: CGColorSpaceCreateDeviceRGB(),
+                colorsSpace: MiniTownEngine.sharedRGB,
                 colors: [
                     NSColor(calibratedRed: 1.0, green: 0.16, blue: 0.16, alpha: (0.62 + 0.30 * lighting.lampGlowAlpha) * alpha).cgColor,
                     NSColor(calibratedRed: 1.0, green: 0.12, blue: 0.12, alpha: 0).cgColor
@@ -4724,7 +4729,7 @@ extension MiniTownEngine {
                 // 顔を照らす小さな青いスマホ光
                 let phoneC = CGPoint(x: r.minX + 14.2, y: r.minY + 5.0)
                 if let pGrad = CGGradient(
-                    colorsSpace: CGColorSpaceCreateDeviceRGB(),
+                    colorsSpace: MiniTownEngine.sharedRGB,
                     colors: [
                         NSColor(calibratedRed: 0.62, green: 0.86, blue: 1.0, alpha: 0.78 * alpha).cgColor,
                         NSColor(calibratedRed: 0.45, green: 0.72, blue: 1.0, alpha: 0).cgColor
@@ -4941,7 +4946,7 @@ extension MiniTownEngine {
 
         // 屋台まわりの温かいオレンジ色の灯り
         if let grad = CGGradient(
-            colorsSpace: CGColorSpaceCreateDeviceRGB(),
+            colorsSpace: MiniTownEngine.sharedRGB,
             colors: [
                 NSColor(calibratedRed: 1.0, green: 0.72, blue: 0.34, alpha: 0.34 * alpha).cgColor,
                 NSColor(calibratedRed: 1.0, green: 0.60, blue: 0.24, alpha: 0.08 * alpha).cgColor,
@@ -5053,7 +5058,7 @@ extension MiniTownEngine {
 
         // 夜の歩道をそっと照らす白い光暈
         if glow > 0.2, let grad = CGGradient(
-            colorsSpace: CGColorSpaceCreateDeviceRGB(),
+            colorsSpace: MiniTownEngine.sharedRGB,
             colors: [
                 NSColor(calibratedRed: 0.88, green: 0.95, blue: 1.0, alpha: 0.30 * glow * alpha).cgColor,
                 NSColor(calibratedRed: 0.82, green: 0.92, blue: 1.0, alpha: 0).cgColor
@@ -5292,7 +5297,7 @@ extension MiniTownEngine {
             ctx.saveGState()
             ctx.addPath(beamPath)
             ctx.clip()
-            let cs = CGColorSpaceCreateDeviceRGB()
+            let cs = MiniTownEngine.sharedRGB
             let colors = [
                 NSColor(calibratedRed: 1.0, green: 0.98, blue: 0.86, alpha: 0.42 * alpha).cgColor,
                 NSColor(calibratedRed: 1.0, green: 0.97, blue: 0.82, alpha: 0.0).cgColor
@@ -5387,7 +5392,7 @@ extension MiniTownEngine {
             if blink {
                 let pt = CGPoint(x: x, y: 6.8)
                 if let g = CGGradient(
-                    colorsSpace: CGColorSpaceCreateDeviceRGB(),
+                    colorsSpace: MiniTownEngine.sharedRGB,
                     colors: [
                         NSColor(calibratedRed: 1.0, green: 0.20, blue: 0.14, alpha: (0.55 + 0.30 * lighting.lampGlowAlpha) * alpha).cgColor,
                         NSColor(calibratedRed: 1.0, green: 0.16, blue: 0.12, alpha: 0).cgColor
@@ -5443,7 +5448,7 @@ extension MiniTownEngine {
         let hand = CGPoint(x: gx - 1.8, y: 10.6)
         let tip = CGPoint(x: hand.x - 4.2 + wave * 3.8, y: hand.y + 4.8 + cos(rw.wavePhase) * 1.2)
         if let bGrad = CGGradient(
-            colorsSpace: CGColorSpaceCreateDeviceRGB(),
+            colorsSpace: MiniTownEngine.sharedRGB,
             colors: [
                 NSColor(calibratedRed: 1.0, green: 0.18, blue: 0.18, alpha: (0.45 + 0.35 * lighting.lampGlowAlpha) * alpha).cgColor,
                 NSColor(calibratedRed: 1.0, green: 0.12, blue: 0.12, alpha: 0).cgColor
@@ -5614,7 +5619,7 @@ extension MiniTownEngine {
             if strobe {
                 let wx = x + dir * 2.2
                 if let g = CGGradient(
-                    colorsSpace: CGColorSpaceCreateDeviceRGB(),
+                    colorsSpace: MiniTownEngine.sharedRGB,
                     colors: [
                         NSColor(calibratedWhite: 1.0, alpha: 0.65 * alpha).cgColor,
                         NSColor(calibratedWhite: 1.0, alpha: 0).cgColor

@@ -10,9 +10,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var popover: NSPopover!
     private var overlayWindows: [WeatherOverlayWindow] = []
     private let sharedTown = MiniTownEngine()
-    private var spaceMarkers: [NSWindow] = []
-    private var currentSpaceIndex: Int = 0
-    private var spaceSlotCount: Int = 3
     private var totalDisplayWidth: CGFloat = 1440
     private var maxDisplayHeight: CGFloat = 900
     private var cancellables = Set<AnyCancellable>()
@@ -143,8 +140,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     @objc private func activeSpaceDidChange() {
-        updateCurrentSpaceIndex()
-        applyTownOffsets()
         reassertOverlayFront()
     }
 
@@ -152,53 +147,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         guard state.isAppEnabled else { return }
         for window in overlayWindows {
             window.orderFrontRegardless()
-        }
-    }
-
-    /// 公開 AppKit API (`isOnActiveSpace`) のみで現在の仮想デスクトップ番号 (0, 1, 2...) を特定する
-    private func updateCurrentSpaceIndex() {
-        if let existingIdx = spaceMarkers.firstIndex(where: { $0.isOnActiveSpace }) {
-            currentSpaceIndex = existingIdx
-            return
-        }
-        // まだ訪れたことのない新しい Space なら、1x1 の完全透明マーカーを置いて番号を割り当てる（最大6スペース）
-        guard spaceMarkers.count < 6, let screen = NSScreen.main ?? NSScreen.screens.first else {
-            currentSpaceIndex = 0
-            return
-        }
-        let marker = NSWindow(
-            contentRect: CGRect(x: screen.frame.minX, y: screen.frame.minY, width: 1, height: 1),
-            styleMask: [.borderless],
-            backing: .buffered,
-            defer: false
-        )
-        marker.isOpaque = false
-        marker.backgroundColor = .clear
-        marker.alphaValue = 0.0
-        marker.hasShadow = false
-        marker.ignoresMouseEvents = true
-        marker.isReleasedWhenClosed = false
-        marker.level = .normal
-        // .canJoinAllSpaces を付けないことで、この Space 専用のしおりになる
-        marker.collectionBehavior = [.stationary, .ignoresCycle]
-        marker.orderBack(nil)
-
-        let newIdx = spaceMarkers.count
-        spaceMarkers.append(marker)
-        currentSpaceIndex = newIdx
-
-        if newIdx + 1 > spaceSlotCount {
-            spaceSlotCount = newIdx + 1
-            sharedTown.resize(to: CGSize(width: totalDisplayWidth * CGFloat(spaceSlotCount), height: maxDisplayHeight))
-        }
-    }
-
-    private func applyTownOffsets() {
-        let spaceBaseX = CGFloat(currentSpaceIndex) * totalDisplayWidth
-        var displayOffsetX: CGFloat = 0
-        for window in overlayWindows {
-            window.canvasView.engine.townOffsetX = spaceBaseX + displayOffsetX
-            displayOffsetX += window.targetScreen.frame.width
         }
     }
 
@@ -281,21 +229,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         overlayWindows.removeAll { w in !screens.contains(where: { $0.frame == w.targetScreen.frame }) }
 
-        // Resize the single shared town to span all displays x virtual desktop Spaces
+        // Resize the single shared town to span only the connected physical display(s)
         totalDisplayWidth = screens.reduce(CGFloat(0)) { $0 + $1.frame.width }
         maxDisplayHeight = screens.map { $0.frame.height }.max() ?? 900
-        if spaceMarkers.isEmpty {
-            updateCurrentSpaceIndex()
-        }
-        sharedTown.resize(to: CGSize(width: totalDisplayWidth * CGFloat(spaceSlotCount), height: maxDisplayHeight))
+        sharedTown.resize(to: CGSize(width: totalDisplayWidth, height: maxDisplayHeight))
 
         var orderedWindows: [WeatherOverlayWindow] = []
-        let spaceBaseX = CGFloat(currentSpaceIndex) * totalDisplayWidth
         var offsetX: CGFloat = 0
 
         for (idx, screen) in screens.enumerated() {
             let isOwner = (idx == 0)
-            let worldOffsetX = spaceBaseX + offsetX
+            let worldOffsetX = offsetX
             let window: WeatherOverlayWindow
             if let existing = overlayWindows.first(where: { $0.targetScreen.frame == screen.frame }) {
                 window = existing

@@ -56,7 +56,9 @@ final class WeatherCanvasView: NSView {
     private let windowTracker = WindowTracker()
 
     private var renderTimer: Timer?
-    private var loopIsLite = false
+    private var loopFPS: Int = 30
+    private var wasFullscreenCleared = false
+    private var needsFullClearOnce = true
     private var effectiveLite: Bool {
         state.lightModeEnabled || ProcessInfo.processInfo.isLowPowerModeEnabled
     }
@@ -134,14 +136,40 @@ final class WeatherCanvasView: NSView {
         }
     }
 
+    private func isTownOnlyFrame() -> Bool {
+        state.weather == .off
+            && engine.rainDrops.isEmpty
+            && engine.splashes.isEmpty
+            && engine.snowFlakes.isEmpty
+            && engine.seasonalParticles.isEmpty
+            && engine.fireflies.isEmpty
+            && engine.twinkleStars.isEmpty
+            && engine.meteors.isEmpty
+            && engine.lightningBolts.isEmpty
+            && engine.glassDrops.isEmpty
+            && engine.shoveledSnowClumps.isEmpty
+            && engine.flashAlpha <= 0.005
+            && !engine.umbrella.isActive
+            && engine.umbrellaSurfaceDrops.isEmpty
+            && engine.umbrellaDrips.isEmpty
+    }
+
+    private func desiredFPS() -> Int {
+        if fullscreenVisibility <= 0.005 { return 4 }
+        if effectiveLite { return 24 }
+        return isTownOnlyFrame() ? 30 : 45
+    }
+
     private func startLoop() {
         lastFrameTime = CACurrentMediaTime()
-        loopIsLite = effectiveLite
-        let timer = Timer(timeInterval: loopIsLite ? 1.0 / 30.0 : 1.0 / 60.0, repeats: true) { [weak self] _ in
+        loopFPS = desiredFPS()
+        let interval = 1.0 / Double(loopFPS)
+        let timer = Timer(timeInterval: interval, repeats: true) { [weak self] _ in
             MainActor.assumeIsolated {
                 self?.tick()
             }
         }
+        timer.tolerance = interval * 0.15
         RunLoop.main.add(timer, forMode: .common)
         renderTimer = timer
     }
@@ -150,7 +178,7 @@ final class WeatherCanvasView: NSView {
     private func tick() {
         guard let screen = screen else { return }
         let now = CACurrentMediaTime()
-        let dt = CGFloat(now - lastFrameTime)
+        let dt = min(0.1, CGFloat(now - lastFrameTime))
         lastFrameTime = now
 
         let snapshot = WeatherSettingsSnapshot(
@@ -182,19 +210,34 @@ final class WeatherCanvasView: NSView {
         let targetVis: CGFloat = isFullscreenHidden ? 0.0 : 1.0
         fullscreenVisibility += (targetVis - fullscreenVisibility) * min(1.0, dt * 4.5)
 
-        // 軽量モードの切り替えでタイマー周期を変える
-        if effectiveLite != loopIsLite {
+        // フルスクリーンアプリの裏で完全に非表示の間は描画・物理更新をスキップして負荷ゼロ近くへ
+        if fullscreenVisibility <= 0.005 {
+            if !wasFullscreenCleared {
+                wasFullscreenCleared = true
+                needsDisplay = true
+            }
+            if desiredFPS() != loopFPS {
+                stopLoop()
+                startLoop()
+            }
+            return
+        }
+        wasFullscreenCleared = false
+
+        // 状況（軽量モード・街のみ表示・天気演出中）に応じてフレームレートを自動調整
+        if desiredFPS() != loopFPS {
             stopLoop()
             startLoop()
             return
         }
 
-        // Periodically scan other windows' visible top edges (~5Hz)
-        if snapshot.windowInteractionEnabled && (now - lastWindowScanTime) >= (snapshot.lite ? 0.5 : 0.2) {
+        // Periodically scan other windows' visible top edges (天気がオフの時は WindowServer スキャンを省略)
+        let needsWindowSurfaces = snapshot.windowInteractionEnabled && state.weather != .off
+        if needsWindowSurfaces && (now - lastWindowScanTime) >= (snapshot.lite ? 0.5 : 0.25) {
             lastWindowScanTime = now
             let surfaces = windowTracker.visibleTopSurfaces(for: screen)
             engine.updateSurfaces(surfaces)
-        } else if !snapshot.windowInteractionEnabled && !engine.currentSurfaces.isEmpty {
+        } else if !needsWindowSurfaces && !engine.currentSurfaces.isEmpty {
             engine.updateSurfaces([])
         }
 
@@ -215,13 +258,27 @@ final class WeatherCanvasView: NSView {
         }
 
         engine.step(dt: dt, settings: snapshot)
-        needsDisplay = true
+
+        // 街だけ表示中は画面下部の帯（最大 295pt）のみ部分再描画してピクセル転送量を大幅削減
+        if isTownOnlyFrame() {
+            if needsFullClearOnce {
+                needsFullClearOnce = false
+                needsDisplay = true
+            } else {
+                let bandH = min(bounds.height, 295)
+                setNeedsDisplay(CGRect(x: 0, y: 0, width: bounds.width, height: bandH))
+            }
+        } else {
+            needsFullClearOnce = true
+            needsDisplay = true
+        }
     }
 
     override func draw(_ dirtyRect: NSRect) {
         guard let ctx = NSGraphicsContext.current?.cgContext else { return }
-        ctx.clear(bounds)
+        ctx.clear(dirtyRect)
         let globalOpacity = CGFloat(state.opacity) * fullscreenVisibility
+        guard globalOpacity > 0.01 else { return }
         renderOverlay(in: ctx, rect: bounds, globalOpacity: globalOpacity)
     }
 
@@ -316,23 +373,27 @@ final class WeatherCanvasView: NSView {
         ctx.saveGState()
         ctx.setLineCap(.round)
 
+        // 200本超の雨粒を3段階の奥行きバケットにまとめ、strokePath を 3 回に集約
+        let paths = [CGMutablePath(), CGMutablePath(), CGMutablePath()]
         for drop in engine.rainDrops {
             let speed = hypot(drop.vx, drop.vy)
             guard speed > 1 else { continue }
-            let nx = drop.vx / speed
-            let ny = drop.vy / speed
-
+            let inv = drop.length / speed
             let x1 = drop.x
             let y1 = drop.y
-            let x2 = drop.x - nx * drop.length
-            let y2 = drop.y - ny * drop.length
+            let x2 = x1 - drop.vx * inv
+            let y2 = y1 - drop.vy * inv
+            let bucket = drop.alpha < 0.34 ? 0 : (drop.alpha < 0.56 ? 1 : 2)
+            paths[bucket].move(to: CGPoint(x: x1, y: y1))
+            paths[bucket].addLine(to: CGPoint(x: x2, y: y2))
+        }
 
-            let alpha = drop.alpha * globalOpacity
-            ctx.setStrokeColor(NSColor(calibratedRed: 0.78, green: 0.89, blue: 1.0, alpha: alpha).cgColor)
-            ctx.setLineWidth(drop.thickness)
-            ctx.beginPath()
-            ctx.move(to: CGPoint(x: x1, y: y1))
-            ctx.addLine(to: CGPoint(x: x2, y: y2))
+        let bucketAlphas: [CGFloat] = [0.26, 0.46, 0.72]
+        let bucketWidths: [CGFloat] = [0.95, 1.25, 1.6]
+        for idx in 0..<3 where !paths[idx].isEmpty {
+            ctx.setStrokeColor(CGColor(srgbRed: 0.78, green: 0.89, blue: 1.0, alpha: bucketAlphas[idx] * globalOpacity))
+            ctx.setLineWidth(bucketWidths[idx])
+            ctx.addPath(paths[idx])
             ctx.strokePath()
         }
 
