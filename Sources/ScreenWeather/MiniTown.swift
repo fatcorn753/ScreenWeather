@@ -34,6 +34,7 @@ final class MiniTownEngine {
     private(set) var mailboxes: [TownMailbox] = []
     private(set) var roadwork = TownRoadworkEvent()
     private(set) var airplane = TownAirplane()
+    private(set) var deliveryCourier = TownDeliveryCourier()
     private(set) var rainbowAlpha: CGFloat = 0
     private var recentRainMemory: CGFloat = 0
     private(set) var currentTheme: TownTheme = .residential
@@ -342,6 +343,8 @@ final class MiniTownEngine {
             p.vendingCooldown = max(0, p.vendingCooldown - dt)
             p.benchCooldown = max(0, p.benchCooldown - dt)
             p.dogSniffCooldown = max(0, p.dogSniffCooldown - dt)
+            p.dogGreetCooldown = max(0, p.dogGreetCooldown - dt)
+            if p.holdingDrinkTimer > 0 { p.holdingDrinkTimer = max(0, p.holdingDrinkTimer - dt) }
             if p.stargazeTimer > 0 { p.stargazeTimer = max(0, p.stargazeTimer - dt) }
             if p.phoneTimer > 0 {
                 p.phoneTimer = max(0, p.phoneTimer - dt)
@@ -491,15 +494,26 @@ final class MiniTownEngine {
                 // 雨宿り中（オーニングや電停の屋根の下で雨を見上げる）
                 p.standing = true
             } else if let vIdx = p.vendingIndex, vendingMachines.indices.contains(vIdx) {
-                // 自販機の前で立ち止まって飲み物を選び、ボタンを押して取り出す
+                // 自販機の前で立ち止まって飲み物を選び、ボタンを押して取り出す → そのまま近くのベンチへ一服しに行く！
                 p.standing = true
                 p.vendingTimer -= dt
                 if p.vendingTimer <= 0 || wantsUmbrella {
+                    let boughtCleanly = (p.vendingTimer <= 0 && !wantsUmbrella)
                     p.vendingIndex = nil
                     p.vendingCooldown = CGFloat.random(in: 35...58)
+                    if boughtCleanly {
+                        p.holdingDrinkTimer = CGFloat.random(in: 16...28)
+                        if !isSnowing,
+                           let bIdx = benches.indices.filter({ idx in
+                               abs(benches[idx].x - p.x) < 210
+                                   && people.filter({ $0.benchIndex == idx || $0.targetBenchIndex == idx }).count < 2
+                           }).min(by: { abs(benches[$0].x - p.x) < abs(benches[$1].x - p.x) }) {
+                            p.targetBenchIndex = bIdx
+                        }
+                    }
                 }
             } else if let bIdx = p.benchIndex, benches.indices.contains(bIdx) {
-                // ベンチに腰掛けて一休み（スマホを見ることも）
+                // ベンチに腰掛けて一休み（自販機の缶コーヒーを飲む／スマホを見る）
                 p.standing = true
                 p.isSitting = true
                 p.benchTimer -= dt
@@ -507,6 +521,34 @@ final class MiniTownEngine {
                     p.benchIndex = nil
                     p.isSitting = false
                     p.benchCooldown = CGFloat.random(in: 40...68)
+                }
+            } else if let tIdx = p.trashDropSpotIndex, trashSpots.indices.contains(tIdx) {
+                // 朝のゴミ出し：白いゴミ袋を下げてゴミ出しスポットへ運び、ネットの下に置いていく
+                let targetX = trashSpots[tIdx].x
+                if p.trashDropPause > 0 {
+                    p.standing = true
+                    p.trashDropPause -= dt
+                    if p.trashDropPause <= 0 {
+                        trashSpots[tIdx].amount = min(1.0, max(trashSpots[tIdx].amount, 0.72) + 0.28)
+                        trashSpots[tIdx].collectedToday = false
+                        p.trashDropSpotIndex = nil
+                    }
+                } else if abs(p.x - targetX) > 4.0 {
+                    p.direction = targetX > p.x ? 1 : -1
+                    let spd = p.baseSpeed * weatherSpeedMult * 0.92
+                    p.x += p.direction * spd * dt
+                    p.walkPhase += dt * (spd * 0.28)
+                } else {
+                    p.standing = true
+                    p.trashDropPause = 1.1
+                }
+            } else if p.dogGreetPartnerID != nil {
+                // 犬同士の挨拶（飼い主は軽く会釈、犬たちは鼻を近づけて尻尾を振る）
+                p.standing = true
+                p.dogGreetTimer -= dt
+                if p.dogGreetTimer <= 0 {
+                    p.dogGreetPartnerID = nil
+                    p.dogGreetCooldown = CGFloat.random(in: 26...44)
                 }
             } else if p.hasDog && p.dogSniffTimer > 0 {
                 // 犬が電柱や木でクンクンしている間、飼い主も立ち止まって待つ
@@ -938,6 +980,43 @@ final class MiniTownEngine {
                         p.phoneCooldown = CGFloat.random(in: 24.0...44.0)
                     }
 
+                    // 自販機で飲み物を買ったあと、近くのベンチへ向かって座って一服する
+                    if let targetB = p.targetBenchIndex, benches.indices.contains(targetB) {
+                        if wantsUmbrella || isSnowing {
+                            p.targetBenchIndex = nil
+                        } else {
+                            let bx = benches[targetB].x
+                            if abs(p.x - bx) < 6.0 {
+                                let seated = people.filter { $0.benchIndex == targetB }.count
+                                if seated < 2 {
+                                    p.benchIndex = targetB
+                                    p.benchTimer = max(8.5, p.holdingDrinkTimer * 0.72)
+                                    p.x = bx + (seated == 0 ? -4.2 : 4.2)
+                                    p.isSitting = true
+                                    p.standing = true
+                                }
+                                p.targetBenchIndex = nil
+                                people[i] = p
+                                continue
+                            } else {
+                                p.direction = bx > p.x ? 1 : -1
+                            }
+                        }
+                    }
+
+                    // 朝のゴミ出し開始（いつもの街の朝、未回収のゴミ出しスポットへ近くの住民がゴミ袋を運ぶ）
+                    if currentTheme != .neon && resolvedTime == .morning && !wantsUmbrella
+                        && p.groupSize == 1 && !p.isCouple && !p.hasDog && p.bagTimer <= 0 && p.holdingDrinkTimer <= 0
+                        && p.archetype != .parentStroller && p.archetype != .elderly && p.targetBenchIndex == nil
+                        && !people.contains(where: { $0.trashDropSpotIndex != nil }),
+                       let tIdx = trashSpots.indices.first(where: { !trashSpots[$0].collectedToday && trashSpots[$0].amount < 0.92 && abs(trashSpots[$0].x - p.x) < 160 }),
+                       CGFloat.random(in: 0...1) < dt * 0.25 {
+                        p.trashDropSpotIndex = tIdx
+                        p.direction = trashSpots[tIdx].x >= p.x ? 1 : -1
+                        people[i] = p
+                        continue
+                    }
+
                     // 信号機（赤・黄）および遮断機が下りた踏切の手前で立ち止まって待つ
                     var blockedBySignal = false
                     for light in trafficLights where light.phase == .red || light.phase == .yellow {
@@ -1063,6 +1142,34 @@ final class MiniTownEngine {
                         people[idx].pauseTimer = 0
                     }
                     break outer
+                }
+            }
+        }
+
+        // 3.22. 犬の散歩同士の挨拶（犬連れがすれ違うと犬たちが鼻を近づけて尻尾を振り、飼い主も軽く会釈）
+        if currentTheme != .neon && !wantsUmbrella {
+            dogGreetOuter: for i in 0..<people.count {
+                let a = people[i]
+                guard a.hasDog && !a.isOffDuty && !a.standing && a.dogGreetPartnerID == nil && a.dogGreetCooldown <= 0
+                    && a.chatPartnerID == nil && a.dogSniffTimer <= 0 && a.pauseTimer <= 0 else { continue }
+                for j in (i + 1)..<max(i + 1, people.count) {
+                    let b = people[j]
+                    guard b.hasDog && !b.isOffDuty && !b.standing && b.dogGreetPartnerID == nil && b.dogGreetCooldown <= 0
+                        && b.chatPartnerID == nil && b.dogSniffTimer <= 0 && b.pauseTimer <= 0 else { continue }
+                    guard abs(a.x - b.x) < 28 && a.direction != b.direction else { continue }
+                    let li = a.x <= b.x ? i : j
+                    let ri = li == i ? j : i
+                    let mid = (people[li].x + people[ri].x) * 0.5
+                    let dur: CGFloat = CGFloat.random(in: 4.0...5.4)
+                    people[li].dogGreetPartnerID = people[ri].id
+                    people[ri].dogGreetPartnerID = people[li].id
+                    people[li].dogGreetTimer = dur
+                    people[ri].dogGreetTimer = dur
+                    people[li].x = mid - 12.0
+                    people[ri].x = mid + 12.0
+                    people[li].direction = 1
+                    people[ri].direction = -1
+                    break dogGreetOuter
                 }
             }
         }
@@ -1253,12 +1360,29 @@ final class MiniTownEngine {
             }
         }
 
+        // 宅配バンの配達員アニメーション更新（玄関へ段ボールを運んで戻ってくる）
+        updateDeliveryCourier(dt: dt)
+
         let activeCarLimit = max(1, Int(round(CGFloat(cars.count) * profile.activeCarRatio)))
         let deliveryVanHours = (resolvedTime == .day || resolvedTime == .evening || resolvedTime == .night)
         let garbageTruckHours = (currentTheme != .neon) && isTrashMorning && trashSpots.contains(where: { !$0.collectedToday && $0.amount > 0.2 })
+        let activeAmbulanceX: CGFloat? = cars.first(where: { $0.isAmbulance && !$0.isOffDuty })?.x
         for i in 0..<cars.count {
+            if cars[i].isAmbulance {
+                if cars[i].isOffDuty {
+                    cars[i].ambulanceCooldown -= dt
+                    if cars[i].ambulanceCooldown <= 0 {
+                        cars[i].isOffDuty = false
+                        cars[i].direction = Bool.random() ? 1 : -1
+                        cars[i].x = cars[i].direction > 0 ? -90 : size.width + 90
+                        cars[i].currentSpeed = cars[i].speed
+                    }
+                    continue
+                }
+            }
             let isNightPatrol = cars[i].isPatrolCar && (resolvedTime == .night || resolvedTime == .lateNight)
             let isSpecialActive: Bool = {
+                if cars[i].isAmbulance { return true }
                 if cars[i].isPatrolCar { return isNightPatrol }
                 if cars[i].isGarbageTruck { return garbageTruckHours }
                 if cars[i].isDeliveryVan { return deliveryVanHours }
@@ -1300,14 +1424,26 @@ final class MiniTownEngine {
             var targetSpeed = cars[i].speed
             var shouldBrake = false
 
-            // 1. 信号機の赤・黄で減速停車！
+            // 0. 救急車が接近中は周囲の一般車が一斉に減速停車して道を譲る！
+            if !cars[i].isAmbulance && !cars[i].isPatrolCar, let ambX = activeAmbulanceX {
+                if abs(ambX - cars[i].x) < 165 {
+                    targetSpeed = 0
+                    shouldBrake = true
+                }
+            }
+
+            // 1. 信号機の赤・黄で減速停車！（救急車は交差点で少し減速しつつ慎重通過）
             for light in trafficLights where light.phase == .red || light.phase == .yellow {
                 let d = (light.x - cars[i].x) * cars[i].direction
                 if d > 14 && d < 78 {
-                    let frac = max(0, (d - 16) / 62.0)
-                    targetSpeed = min(targetSpeed, cars[i].speed * frac * frac)
-                    if d < 22 { targetSpeed = 0 }
-                    shouldBrake = true
+                    if cars[i].isAmbulance {
+                        targetSpeed = min(targetSpeed, 62.0)
+                    } else {
+                        let frac = max(0, (d - 16) / 62.0)
+                        targetSpeed = min(targetSpeed, cars[i].speed * frac * frac)
+                        if d < 22 { targetSpeed = 0 }
+                        shouldBrake = true
+                    }
                 }
             }
 
@@ -1402,12 +1538,29 @@ final class MiniTownEngine {
                     let stopX = buildings[bIdx].x + buildings[bIdx].width * 0.5
                     let d = (stopX - cars[i].x) * cars[i].direction
                     if d <= 10 {
-                        let wait = CGFloat.random(in: 5.0...7.5)
+                        let wait: CGFloat = 7.4
                         cars[i].currentSpeed = 0
                         cars[i].dwellTimer = wait
                         cars[i].hazardTimer = wait
                         cars[i].deliveryCooldown = CGFloat.random(in: 28...46)
                         cars[i].isBraking = true
+                        // 配達員がバンから降りて段ボールを玄関へ運ぶ！
+                        let b = buildings[bIdx]
+                        let doorX = b.hasShop ? (b.x + b.shopDoorOffset) : (b.x + b.width * 0.5)
+                        deliveryCourier = TownDeliveryCourier(
+                            active: true,
+                            carIndex: i,
+                            buildingIndex: bIdx,
+                            x: cars[i].x,
+                            vanX: cars[i].x,
+                            doorX: doorX,
+                            direction: doorX >= cars[i].x ? 1 : -1,
+                            walkPhase: 0,
+                            carryingBox: true,
+                            returning: false,
+                            pauseAtDoor: 0,
+                            fade: 0
+                        )
                         continue
                     } else {
                         let frac = max(0.14, (d - 6) / 90.0)
@@ -1428,9 +1581,23 @@ final class MiniTownEngine {
             cars[i].x += cars[i].direction * cars[i].currentSpeed * dt
 
             if cars[i].direction > 0 && cars[i].x > size.width + 90 {
-                if !isSpecialActive { cars[i].isOffDuty = true } else { cars[i].x = -90 }
+                if cars[i].isAmbulance {
+                    cars[i].isOffDuty = true
+                    cars[i].ambulanceCooldown = CGFloat.random(in: 55...95)
+                } else if !isSpecialActive {
+                    cars[i].isOffDuty = true
+                } else {
+                    cars[i].x = -90
+                }
             } else if cars[i].direction < 0 && cars[i].x < -90 {
-                if !isSpecialActive { cars[i].isOffDuty = true } else { cars[i].x = size.width + 90 }
+                if cars[i].isAmbulance {
+                    cars[i].isOffDuty = true
+                    cars[i].ambulanceCooldown = CGFloat.random(in: 55...95)
+                } else if !isSpecialActive {
+                    cars[i].isOffDuty = true
+                } else {
+                    cars[i].x = size.width + 90
+                }
             }
         }
 
@@ -2008,6 +2175,7 @@ final class MiniTownEngine {
     private func isChatReady(_ p: TownPerson) -> Bool {
         p.groupSize == 1 && !p.isCouple && !p.isOffDuty && !p.isMergedIntoCouple
             && p.flirtTargetID == nil && p.vendingIndex == nil && p.benchIndex == nil && !p.isWaitingAtSignal
+            && p.targetBenchIndex == nil && p.trashDropSpotIndex == nil && p.dogGreetPartnerID == nil
             && !p.isHailingTaxi && !p.isBoardingTaxi && !p.isShelteringRain && p.stargazeTimer <= 0
             && p.chatPartnerID == nil && p.chatCooldown <= 0
             && !p.isShoveling && p.buildingSnowmanID == nil && p.pauseTimer <= 0
@@ -2020,6 +2188,7 @@ final class MiniTownEngine {
     private func isFlirtReady(_ p: TownPerson) -> Bool {
         p.groupSize == 1 && !p.isCouple && !p.isOffDuty && !p.isMergedIntoCouple && !p.hasDog
             && p.flirtTargetID == nil && p.flirtCooldown <= 0 && p.vendingIndex == nil && p.benchIndex == nil && !p.isWaitingAtSignal
+            && p.targetBenchIndex == nil && p.trashDropSpotIndex == nil && p.dogGreetPartnerID == nil
             && !p.isHailingTaxi && !p.isBoardingTaxi && !p.isShelteringRain && p.stargazeTimer <= 0
             && p.chatPartnerID == nil && p.stopIndex == nil
             && !p.isRiding && !p.isBoarding && !p.isAlighting
@@ -2031,11 +2200,57 @@ final class MiniTownEngine {
     }
 
     /// 犬: 飼い主の少し前をトコトコ歩く。雪ではピョンピョン、雨は飼い主の近くを早足、立ち話中は尻尾ブンブン。
+    private func updateDeliveryCourier(dt: CGFloat) {
+        guard deliveryCourier.active else { return }
+        var c = deliveryCourier
+        if !c.returning {
+            c.fade = min(1, c.fade + dt * 3.5)
+            if c.pauseAtDoor > 0 {
+                c.pauseAtDoor -= dt
+                if let bIdx = c.buildingIndex, buildings.indices.contains(bIdx) {
+                    if buildings[bIdx].hasShop {
+                        buildings[bIdx].shopDoorOpen = min(1, buildings[bIdx].shopDoorOpen + dt * 4.0)
+                    } else if buildings[bIdx].isFamilyHouse {
+                        buildings[bIdx].familyDoorOpen = min(1, buildings[bIdx].familyDoorOpen + dt * 4.0)
+                    }
+                }
+                if c.pauseAtDoor <= 0 {
+                    c.carryingBox = false
+                    c.returning = true
+                    c.direction = c.vanX >= c.x ? 1 : -1
+                }
+            } else if abs(c.x - c.doorX) > 2.2 {
+                c.direction = c.doorX > c.x ? 1 : -1
+                c.x += c.direction * 30.0 * dt
+                c.walkPhase += dt * 9.5
+            } else {
+                c.pauseAtDoor = 1.25
+            }
+        } else {
+            if abs(c.x - c.vanX) > 2.4 {
+                c.direction = c.vanX > c.x ? 1 : -1
+                c.x += c.direction * 34.0 * dt
+                c.walkPhase += dt * 10.5
+            } else {
+                c.fade = max(0, c.fade - dt * 4.0)
+                if c.fade <= 0.02 {
+                    c.active = false
+                    if cars.indices.contains(c.carIndex) && cars[c.carIndex].isDeliveryVan {
+                        cars[c.carIndex].dwellTimer = min(cars[c.carIndex].dwellTimer, 0.45)
+                        cars[c.carIndex].hazardTimer = min(cars[c.carIndex].hazardTimer, 0.45)
+                    }
+                }
+            }
+        }
+        deliveryCourier = c
+    }
+
     private func updateDog(_ p: inout TownPerson, dt: CGFloat, weather: WeatherType) {
         let rainy = weather.isRainy
         let snowy = weather.isSnowy
         let chatting = p.chatPartnerID != nil
-        let offset: CGFloat = chatting ? 7.5 : (rainy ? 6.5 : (p.standing ? 9 : 12))
+        let greeting = p.dogGreetPartnerID != nil
+        let offset: CGFloat = greeting ? 10.2 : (chatting ? 7.5 : (rainy ? 6.5 : (p.standing ? 9 : 12)))
         let target = p.x + p.direction * offset
         p.dogX += (target - p.dogX) * min(1, dt * (rainy ? 7 : 5))
 
@@ -2043,8 +2258,10 @@ final class MiniTownEngine {
         if ownerMoving {
             p.dogPhase += dt * (rainy ? 15 : (snowy ? 11 : 9.5))
         }
-        p.dogTail += dt * (chatting ? 17 : (snowy ? 13 : 8.5))
-        if chatting {
+        p.dogTail += dt * (greeting ? 20 : (chatting ? 17 : (snowy ? 13 : 8.5)))
+        if greeting {
+            p.dogHop += dt * 5.2
+        } else if chatting {
             p.dogHop += dt * 4.2
         } else if snowy && ownerMoving {
             p.dogHop += dt * 8.5
@@ -2615,6 +2832,7 @@ final class MiniTownEngine {
         pigeons.removeAll()
         mailboxes.removeAll()
         roadwork = TownRoadworkEvent()
+        deliveryCourier = TownDeliveryCourier()
         tram = TownTram(x: -120, direction: 1, speed: 52, length: 68, height: 18, active: false, cooldown: 5.0)
         let isNeon = (currentTheme == .neon)
 
@@ -3342,6 +3560,19 @@ final class MiniTownEngine {
             isDeliveryVan: true,
             deliveryCooldown: CGFloat.random(in: 6...14),
             isOffDuty: false
+        ))
+        // レア救急車（白＋赤帯・点滅灯、接近すると周囲の車が減速停車して道を譲る）
+        cars.append(TownCar(
+            x: -90,
+            direction: 1,
+            speed: 90,
+            currentSpeed: 90,
+            length: 32,
+            height: 14.0,
+            colorHue: 0.0,
+            isAmbulance: true,
+            ambulanceCooldown: CGFloat.random(in: 35...70),
+            isOffDuty: true
         ))
 
         // Cyclists & food delivery riders (フードデリバリー配達員はいつもの街・ネオン街どちらも走る！)

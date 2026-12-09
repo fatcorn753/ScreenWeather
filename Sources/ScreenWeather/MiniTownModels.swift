@@ -234,6 +234,14 @@ struct TownPerson {
     var isWaitingAtSignal: Bool = false
     var signalStopOffset: CGFloat = CGFloat.random(in: 8...18)
     var breathCooldown: CGFloat = CGFloat.random(in: 1.2...3.4)
+    // (16) 生活の因果連鎖（自販機→ベンチ一服・朝のゴミ出し・犬同士の挨拶）
+    var holdingDrinkTimer: CGFloat = 0
+    var targetBenchIndex: Int? = nil
+    var trashDropSpotIndex: Int? = nil
+    var trashDropPause: CGFloat = 0
+    var dogGreetPartnerID: UUID? = nil
+    var dogGreetTimer: CGFloat = 0
+    var dogGreetCooldown: CGFloat = 0
 }
 
 struct TownCyclist {
@@ -274,6 +282,8 @@ struct TownCar {
     var isPatrolCar: Bool = false
     var isGarbageTruck: Bool = false   // 朝のゴミ収集車（青い車体＋オレンジ回転灯）
     var isDeliveryVan: Bool = false    // 宅配・コンビニ納品バン（ハザード点滅で一時停車）
+    var isAmbulance: Bool = false      // レア救急車（白＋赤帯・赤色灯、周囲の車が減速して道を譲る）
+    var ambulanceCooldown: CGFloat = CGFloat.random(in: 35...75)
     var isBraking: Bool = false
     var hazardTimer: CGFloat = 0       // > 0 の間ハザードランプ点滅
     var deliveryCooldown: CGFloat = 0
@@ -433,6 +443,22 @@ struct TownAirplane {
     var vy: CGFloat = 1.4
     var blinkPhase: CGFloat = 0
     var cooldown: CGFloat = CGFloat.random(in: 18...40)
+}
+
+/// ハザード停車した宅配バンから降りて玄関へ段ボールを届ける配達員
+struct TownDeliveryCourier {
+    var active: Bool = false
+    var carIndex: Int = 0
+    var buildingIndex: Int? = nil
+    var x: CGFloat = 0
+    var vanX: CGFloat = 0
+    var doorX: CGFloat = 0
+    var direction: CGFloat = 1
+    var walkPhase: CGFloat = 0
+    var carryingBox: Bool = true
+    var returning: Bool = false
+    var pauseAtDoor: CGFloat = 0
+    var fade: CGFloat = 0
 }
 
 struct TownTram {
