@@ -97,6 +97,15 @@ struct TownBuilding {
     // (9) ネオン街のガラス張り雑居ビル（2Fバーカウンター＋3Fカラオケ/ラウンジ）
     var isNeonLoungeBuilding: Bool = false
     var loungePhase: CGFloat = 0
+    // (10) 静的キャッシュに焼く日本建築ディテール（CPU負荷ゼロ）
+    var hasWaterTank: Bool = false
+    var waterTankOffset: CGFloat = 0
+    var hasAntenna: Bool = false
+    var antennaOffset: CGFloat = 0
+    var hasFireEscape: Bool = false
+    var fireEscapeRight: Bool = true
+    var acUnitYs: [CGFloat] = []
+    var acUnitsOnRight: Bool = false
 
     var roofTopY: CGFloat {
         height + roofHeight
@@ -333,11 +342,19 @@ struct TownRailCrossing {
     var flashPhase: CGFloat = 0
 }
 
-/// 街の電柱とゆるく垂れる電線（控えめな高さ）
+/// 街の電柱とゆるく垂れる電線（控えめな高さ・一部に防犯灯つき）
 struct TownUtilityPole {
     let x: CGFloat
     let height: CGFloat
     let hasTransformer: Bool
+    let hasSecurityLamp: Bool
+    let lampSide: CGFloat             // +1 right, -1 left
+}
+
+/// 街角のオレンジ枠カーブミラー（静的キャッシュ描画）
+struct TownCurveMirror {
+    let x: CGFloat
+    let facing: CGFloat               // +1 or -1
 }
 
 /// 電線に止まって休んだり飛び立ったりするスズメ・カラス

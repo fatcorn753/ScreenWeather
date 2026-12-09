@@ -99,6 +99,12 @@ extension MiniTownEngine {
                 for lamp in lamps where lamp.x >= visMinX && lamp.x <= visMaxX {
                     drawStreetLamp(lamp, in: lctx, alpha: alpha, glowStrength: lighting.lampGlowAlpha)
                 }
+                // 電柱＆電線（防犯灯つき）・カーブミラー・路面の縁石＆白線を静的キャッシュへ焼き込む（毎フレームCPU負荷ゼロ）
+                drawUtilityPolesAndWires(visMinX: visMinX, visMaxX: visMaxX, in: lctx, alpha: alpha, lighting: lighting)
+                for cm in curveMirrors where cm.x >= visMinX && cm.x <= visMaxX {
+                    drawCurveMirror(cm, in: lctx, alpha: alpha)
+                }
+                drawRoadSurfaceBase(viewportOffsetX: viewportOffsetX, viewportWidth: viewW, in: lctx, alpha: alpha, lighting: lighting)
                 if let img = lctx.makeImage() {
                     staticCache[cacheSlot] = (key: key, image: img)
                 }
@@ -142,7 +148,6 @@ extension MiniTownEngine {
                 drawNeonLoungeWindows(b, hour: displayHour, in: ctx, alpha: alpha * 0.94, lighting: lighting)
             }
         }
-        drawUtilityPolesAndWires(visMinX: visMinX, visMaxX: visMaxX, in: ctx, alpha: alpha, lighting: lighting)
         let birdDayAlpha = max(0, min(1, (0.86 - lighting.lampGlowAlpha) / 0.36))
         if birdDayAlpha > 0.02 {
             drawWireBirds(visMinX: visMinX, visMaxX: visMaxX, in: ctx, alpha: alpha * birdDayAlpha)
@@ -345,6 +350,96 @@ extension MiniTownEngine {
         }
 
         // (Shopfronts are drawn dynamically after staticImage so doors & cafe guests animate)
+
+        // 静的キャッシュに焼く日本建築の微細ディテール（給水タンク・TVアンテナ・非常階段・室外機）
+        let detailDark = NSColor(
+            calibratedRed: min(0.56, lighting.buildingTintR * shadeFactor * 0.80),
+            green: min(0.60, lighting.buildingTintG * shadeFactor * 0.82),
+            blue: min(0.66, lighting.buildingTintB * shadeFactor * 0.88),
+            alpha: alpha * 0.92
+        ).cgColor
+        let detailRim = NSColor(calibratedRed: 0.78, green: 0.84, blue: 0.94, alpha: alpha * 0.28).cgColor
+
+        if b.hasWaterTank {
+            let tx = b.x + b.waterTankOffset
+            let ty = b.height
+            // 脚
+            ctx.setStrokeColor(detailDark)
+            ctx.setLineWidth(0.9)
+            ctx.beginPath()
+            ctx.move(to: CGPoint(x: tx - 2.2, y: ty))
+            ctx.addLine(to: CGPoint(x: tx - 2.2, y: ty + 2.2))
+            ctx.move(to: CGPoint(x: tx + 2.2, y: ty))
+            ctx.addLine(to: CGPoint(x: tx + 2.2, y: ty + 2.2))
+            ctx.strokePath()
+            // タンク本体
+            let tankRect = CGRect(x: tx - 3.6, y: ty + 2.0, width: 7.2, height: 5.4)
+            ctx.setFillColor(detailDark)
+            ctx.addPath(CGPath(roundedRect: tankRect, cornerWidth: 1.4, cornerHeight: 1.4, transform: nil))
+            ctx.fillPath()
+            ctx.setStrokeColor(detailRim)
+            ctx.setLineWidth(0.55)
+            ctx.stroke(tankRect)
+        }
+
+        if b.hasAntenna {
+            let ax = b.x + b.antennaOffset
+            let ay = buildingRoofY(b, at: ax)
+            ctx.setStrokeColor(detailDark)
+            ctx.setLineWidth(0.75)
+            ctx.beginPath()
+            ctx.move(to: CGPoint(x: ax, y: ay))
+            ctx.addLine(to: CGPoint(x: ax, y: ay + 8.5))
+            // 八木・UHFアンテナの横バー
+            ctx.move(to: CGPoint(x: ax - 3.2, y: ay + 7.2))
+            ctx.addLine(to: CGPoint(x: ax + 3.2, y: ay + 7.2))
+            ctx.move(to: CGPoint(x: ax - 2.0, y: ay + 5.6))
+            ctx.addLine(to: CGPoint(x: ax + 2.0, y: ay + 5.6))
+            ctx.strokePath()
+        }
+
+        if b.hasFireEscape {
+            let fx = b.fireEscapeRight ? (b.x + b.width + 0.5) : (b.x - 5.2)
+            let fw: CGFloat = 4.7
+            ctx.setStrokeColor(detailDark)
+            ctx.setLineWidth(0.7)
+            ctx.beginPath()
+            var fy: CGFloat = 12.0
+            var flip = false
+            while fy < b.height - 6.0 {
+                let nextY = min(b.height - 4.0, fy + 11.0)
+                // 踊り場＋斜め階段
+                ctx.move(to: CGPoint(x: fx, y: fy))
+                ctx.addLine(to: CGPoint(x: fx + fw, y: fy))
+                if flip {
+                    ctx.move(to: CGPoint(x: fx, y: fy))
+                    ctx.addLine(to: CGPoint(x: fx + fw, y: nextY))
+                } else {
+                    ctx.move(to: CGPoint(x: fx + fw, y: fy))
+                    ctx.addLine(to: CGPoint(x: fx, y: nextY))
+                }
+                flip.toggle()
+                fy = nextY
+            }
+            ctx.strokePath()
+        }
+
+        if !b.acUnitYs.isEmpty {
+            let ux = b.acUnitsOnRight ? (b.x + b.width - 4.8) : (b.x + 0.8)
+            for uy in b.acUnitYs {
+                let r = CGRect(x: ux, y: uy, width: 4.0, height: 2.8)
+                ctx.setFillColor(NSColor(
+                    calibratedRed: min(0.74, lighting.buildingTintR * 1.12 + 0.16),
+                    green: min(0.76, lighting.buildingTintG * 1.12 + 0.16),
+                    blue: min(0.80, lighting.buildingTintB * 1.12 + 0.16),
+                    alpha: alpha * 0.82
+                ).cgColor)
+                ctx.fill(r)
+                // 室外機の丸いファン口
+                ctx.setFillColor(NSColor(calibratedWhite: 0.14, alpha: alpha * 0.55).cgColor)
+                ctx.fillEllipse(in: CGRect(x: r.minX + 0.7, y: r.minY + 0.55, width: 1.7, height: 1.7))
+            }
+        }
 
         // Snow cap on roof
         if b.snowDepth > 0.3 {
@@ -4592,8 +4687,79 @@ extension MiniTownEngine {
             if pole.hasTransformer {
                 ctx.fill(CGRect(x: pole.x + 0.9, y: pole.height - 11.2, width: 2.6, height: 4.8))
             }
+            // 電柱の小さな防犯灯（夕方〜夜に青白いLED光で路地をほんのり照らす）
+            if pole.hasSecurityLamp {
+                let ly: CGFloat = 31.0
+                let lx = pole.x + pole.lampSide * 4.2
+                ctx.setStrokeColor(poleColor)
+                ctx.setLineWidth(0.85)
+                ctx.beginPath()
+                ctx.move(to: CGPoint(x: pole.x, y: ly - 0.8))
+                ctx.addLine(to: CGPoint(x: lx, y: ly))
+                ctx.strokePath()
+                ctx.setFillColor(NSColor(calibratedRed: 0.84, green: 0.94, blue: 1.0, alpha: alpha * (0.45 + 0.52 * lighting.lampGlowAlpha)).cgColor)
+                ctx.fill(CGRect(x: lx - 1.4, y: ly - 0.8, width: 2.8, height: 1.1))
+                if lighting.lampGlowAlpha > 0.12, let sGrad = CGGradient(
+                    colorsSpace: MiniTownEngine.sharedRGB,
+                    colors: [
+                        NSColor(calibratedRed: 0.76, green: 0.90, blue: 1.0, alpha: 0.24 * lighting.lampGlowAlpha * alpha).cgColor,
+                        NSColor(calibratedRed: 0.70, green: 0.86, blue: 1.0, alpha: 0).cgColor
+                    ] as CFArray,
+                    locations: [0, 1]
+                ) {
+                    ctx.drawRadialGradient(sGrad, startCenter: CGPoint(x: lx, y: ly - 1.5), startRadius: 0.5, endCenter: CGPoint(x: lx, y: ly - 1.5), endRadius: 14.0, options: [])
+                }
+            }
         }
 
+        ctx.restoreGState()
+    }
+
+    /// 街角のオレンジ枠カーブミラー（静的キャッシュ描画）
+    private func drawCurveMirror(_ cm: TownCurveMirror, in ctx: CGContext, alpha: CGFloat) {
+        let x = cm.x
+        let h: CGFloat = 24.0
+        ctx.saveGState()
+        // 支柱
+        ctx.setFillColor(NSColor(calibratedWhite: 0.22, alpha: alpha * 0.90).cgColor)
+        ctx.fill(CGRect(x: x - 0.75, y: 0, width: 1.5, height: h))
+        // オレンジ枠＋反射鏡面
+        let mx = x + cm.facing * 1.4
+        let my = h
+        let outerR: CGFloat = 3.1
+        ctx.setFillColor(NSColor(calibratedRed: 0.96, green: 0.44, blue: 0.12, alpha: alpha * 0.94).cgColor)
+        ctx.fillEllipse(in: CGRect(x: mx - outerR, y: my - outerR, width: outerR * 2, height: outerR * 2))
+        let innerR: CGFloat = 2.2
+        ctx.setFillColor(NSColor(calibratedRed: 0.76, green: 0.84, blue: 0.92, alpha: alpha * 0.88).cgColor)
+        ctx.fillEllipse(in: CGRect(x: mx - innerR, y: my - innerR, width: innerR * 2, height: innerR * 2))
+        // 鏡面の斜めハイライト
+        ctx.setStrokeColor(NSColor(calibratedWhite: 1.0, alpha: alpha * 0.65).cgColor)
+        ctx.setLineWidth(0.7)
+        ctx.beginPath()
+        ctx.move(to: CGPoint(x: mx - 1.1, y: my + 0.8))
+        ctx.addLine(to: CGPoint(x: mx + 0.8, y: my - 1.0))
+        ctx.strokePath()
+        ctx.restoreGState()
+    }
+
+    /// 地面のアスファルト歩道縁石ラインと控えめな白線（静的キャッシュ描画）
+    private func drawRoadSurfaceBase(viewportOffsetX: CGFloat, viewportWidth: CGFloat, in ctx: CGContext, alpha: CGFloat, lighting: TownLighting) {
+        ctx.saveGState()
+        // うっすら暗いアスファルト帯
+        let asphaltBright = 0.08 + lighting.buildingTintR * 0.28
+        ctx.setFillColor(NSColor(calibratedRed: asphaltBright, green: asphaltBright * 1.04, blue: asphaltBright * 1.18, alpha: alpha * 0.42).cgColor)
+        ctx.fill(CGRect(x: viewportOffsetX, y: 0, width: viewportWidth, height: 3.4))
+        // 歩道と車道の細い縁石ハイライト
+        ctx.setFillColor(NSColor(calibratedWhite: 0.86, alpha: alpha * 0.22).cgColor)
+        ctx.fill(CGRect(x: viewportOffsetX, y: 3.2, width: viewportWidth, height: 0.6))
+        // 路肩の控えめな白破線
+        ctx.setStrokeColor(NSColor(calibratedWhite: 0.94, alpha: alpha * 0.20).cgColor)
+        ctx.setLineWidth(0.75)
+        ctx.setLineDash(phase: 0, lengths: [14, 18])
+        ctx.beginPath()
+        ctx.move(to: CGPoint(x: viewportOffsetX, y: 1.2))
+        ctx.addLine(to: CGPoint(x: viewportOffsetX + viewportWidth, y: 1.2))
+        ctx.strokePath()
         ctx.restoreGState()
     }
 

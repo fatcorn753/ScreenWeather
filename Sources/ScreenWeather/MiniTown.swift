@@ -27,6 +27,7 @@ final class MiniTownEngine {
     private(set) var trashSpots: [TownTrashSpot] = []
     private(set) var railCrossings: [TownRailCrossing] = []
     private(set) var utilityPoles: [TownUtilityPole] = []
+    private(set) var curveMirrors: [TownCurveMirror] = []
     private(set) var wireBirds: [TownWireBird] = []
     private(set) var strayCats: [TownStrayCat] = []
     private(set) var pigeons: [TownPigeon] = []
@@ -2608,6 +2609,7 @@ final class MiniTownEngine {
         trashSpots.removeAll()
         railCrossings.removeAll()
         utilityPoles.removeAll()
+        curveMirrors.removeAll()
         wireBirds.removeAll()
         strayCats.removeAll()
         pigeons.removeAll()
@@ -2801,6 +2803,45 @@ final class MiniTownEngine {
                 if let lIdx = loungeCandidates.max(by: { buildings[$0].width * buildings[$0].height < buildings[$1].width * buildings[$1].height }) {
                     buildings[lIdx].isNeonLoungeBuilding = true
                     buildings[lIdx].loungePhase = CGFloat.random(in: 0...(2 * .pi))
+                }
+            }
+        }
+
+        // 静的キャッシュに焼く日本建築の微細ディテール（給水タンク・TVアンテナ・室外機・非常階段）
+        for i in buildings.indices {
+            let b = buildings[i]
+            let isSpecialInterior = b.isFamilyHouse || b.isApartmentHouse || b.isNeonLoungeBuilding
+            if b.roofStyle == .flat && !b.hasClothesline && b.width >= 44 && b.height >= 48 {
+                if CGFloat.random(in: 0...1) < (b.depthLayer == 0 ? 0.34 : 0.28) {
+                    buildings[i].hasWaterTank = true
+                    buildings[i].waterTankOffset = b.width * CGFloat.random(in: 0.22...0.74)
+                }
+            }
+            if b.depthLayer == 1 && !b.hasClothesline && !b.hasChimney && b.width >= 38 {
+                if CGFloat.random(in: 0...1) < 0.36 {
+                    buildings[i].hasAntenna = true
+                    buildings[i].antennaOffset = b.roofStyle == .gabled
+                        ? b.width * (Bool.random() ? 0.28 : 0.72)
+                        : b.width * CGFloat.random(in: 0.20...0.80)
+                }
+            }
+            if b.depthLayer == 1 && !isSpecialInterior && !b.hasShop && b.height >= 46 && b.width >= 44 {
+                if CGFloat.random(in: 0...1) < 0.32 {
+                    buildings[i].hasFireEscape = true
+                    buildings[i].fireEscapeRight = Bool.random()
+                }
+            }
+            if b.depthLayer == 1 && !isSpecialInterior && b.height >= 36 && b.width >= 42 {
+                if CGFloat.random(in: 0...1) < 0.45 {
+                    let onRight = buildings[i].hasFireEscape ? !buildings[i].fireEscapeRight : Bool.random()
+                    buildings[i].acUnitsOnRight = onRight
+                    var ys: [CGFloat] = []
+                    var y: CGFloat = b.hasShop ? 21.0 : 12.0
+                    while y < b.height - 10.0 && ys.count < 3 {
+                        if CGFloat.random(in: 0...1) < 0.65 { ys.append(y) }
+                        y += 14.5
+                    }
+                    buildings[i].acUnitYs = ys
                 }
             }
         }
@@ -3058,13 +3099,38 @@ final class MiniTownEngine {
                 if !nudged { break }
             }
             if candidate < width - 55 {
+                let nearStreetLamp = lamps.contains(where: { abs($0.x - candidate) < 42 })
                 utilityPoles.append(TownUtilityPole(
                     x: candidate,
                     height: CGFloat.random(in: 50...58),
-                    hasTransformer: (utilityPoles.count % 2 == 0)
+                    hasTransformer: (utilityPoles.count % 2 == 0),
+                    hasSecurityLamp: !nearStreetLamp && (utilityPoles.count % 2 == 1),
+                    lampSide: (utilityPoles.count % 4 == 1) ? 1 : -1
                 ))
             }
             px = candidate + CGFloat.random(in: (poleStep * 0.85)...(poleStep * 1.15))
+        }
+
+        // 街角のオレンジ枠カーブミラー（各スペースに1〜2基目安、静的キャッシュ描画）
+        let mirrorCount = max(1, min(3, screenUnits + (width > 950 ? 1 : 0)))
+        let mirrorSpan = width / CGFloat(mirrorCount)
+        for idx in 0..<mirrorCount {
+            var mx = CGFloat(idx) * mirrorSpan + mirrorSpan * 0.68
+            for _ in 0..<8 {
+                var nudged = false
+                for b in buildings where (b.hasShop || b.isFamilyHouse || b.isApartmentHouse || b.isNeonLoungeBuilding)
+                    && abs((b.x + b.width * 0.5) - mx) < b.width * 0.5 + 12 { mx += 26; nudged = true }
+                for stop in stops where abs(stop.x - mx) < 30 { mx += 32; nudged = true }
+                for sig in trafficLights where abs(sig.x - mx) < 28 { mx += 30; nudged = true }
+                for cr in railCrossings where abs(cr.x - mx) < 30 { mx += 34; nudged = true }
+                for vm in vendingMachines where abs(vm.x - mx) < 22 { mx += 26; nudged = true }
+                for bn in benches where abs(bn.x - mx) < 24 { mx += 28; nudged = true }
+                for l in lamps where abs(l.x - mx) < 18 { mx += 22; nudged = true }
+                if abs(streetClockX - mx) < 26 { mx += 30; nudged = true }
+                if !nudged { break }
+            }
+            mx = max(55, min(width - 55, mx))
+            curveMirrors.append(TownCurveMirror(x: mx, facing: idx % 2 == 0 ? 1 : -1))
         }
 
         // 電線に止まるスズメ＆カラス（各スパンに1〜2羽）
