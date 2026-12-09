@@ -25,6 +25,9 @@ final class MiniTownEngine {
     private(set) var vendingMachines: [TownVendingMachine] = []
     private(set) var benches: [TownBench] = []
     private(set) var trashSpots: [TownTrashSpot] = []
+    private(set) var railCrossings: [TownRailCrossing] = []
+    private(set) var utilityPoles: [TownUtilityPole] = []
+    private(set) var wireBirds: [TownWireBird] = []
     private(set) var currentTheme: TownTheme = .residential
     private(set) var stalker = TownStalkerEvent()
     private(set) var chase = TownChaseEvent()
@@ -320,6 +323,7 @@ final class MiniTownEngine {
             }
 
             p.standing = false
+            p.isWaitingAtSignal = false
             p.idlePhase += dt * 1.3
             p.chatCooldown = max(0, p.chatCooldown - dt)
             p.shopCooldown = max(0, p.shopCooldown - dt)
@@ -925,15 +929,40 @@ final class MiniTownEngine {
                         p.phoneCooldown = CGFloat.random(in: 24.0...44.0)
                     }
 
+                    // 信号機（赤・黄）および遮断機が下りた踏切の手前で立ち止まって待つ
+                    var blockedBySignal = false
+                    for light in trafficLights where light.phase == .red || light.phase == .yellow {
+                        let d = (light.x - p.x) * p.direction
+                        if d > p.signalStopOffset && d < p.signalStopOffset + 12.0 {
+                            blockedBySignal = true
+                            break
+                        }
+                    }
+                    if !blockedBySignal {
+                        for cr in railCrossings where cr.isActive || cr.gateProgress > 0.25 {
+                            let d = (cr.x - p.x) * p.direction
+                            if d > (p.signalStopOffset + 5.0) && d < (p.signalStopOffset + 18.0) {
+                                blockedBySignal = true
+                                break
+                            }
+                        }
+                    }
+
                     // 歩きスマホ中に街灯にぶつかりそうになると、一瞬ハッとして立ち止まってしまう
-                    if p.phoneTimer > 0 && lamps.contains(where: { abs($0.x - (p.x + p.direction * 4.2)) < 2.2 }) {
+                    if blockedBySignal {
+                        p.isWaitingAtSignal = true
+                        p.standing = true
+                    } else if p.phoneTimer > 0 && lamps.contains(where: { abs($0.x - (p.x + p.direction * 4.2)) < 2.2 }) {
                         p.phoneTimer = 0
                         p.pauseTimer = 0.65
                     } else if !settings.weather.isRainy && p.phoneTimer <= 0 && CGFloat.random(in: 0...1) < dt * 0.06 {
                         p.pauseTimer = CGFloat.random(in: 1.5...3.5)
                     } else {
+                        let archMult: CGFloat = (resolvedTime == .morning && (p.archetype == .salaryman || p.archetype == .student))
+                            ? 1.12
+                            : ((resolvedTime == .day && p.archetype == .casual) ? 0.92 : 1.0)
                         let rushMult: CGFloat = p.startledTimer > 0 ? 1.55 : (p.phoneTimer > 0 ? 0.72 : (p.tipsyTimer > 0 ? 0.78 : 1.0))
-                        let speed = p.baseSpeed * weatherSpeedMult * rushMult
+                        let speed = p.baseSpeed * weatherSpeedMult * rushMult * archMult
                         p.x += p.direction * speed * dt
                         p.walkPhase += dt * (speed * 0.28)
                     }
@@ -1080,13 +1109,40 @@ final class MiniTownEngine {
             }
         }
 
-        // 朝のゴミ出しスポット（5:30〜8:55 に出現、9:00以降は回収されて消える）
-        let isTrashMorning = (displayH >= 5.5 && displayH < 8.95)
+        // 路面電車の踏切（電車接近で赤ランプ交互点滅＆遮断機降下）
+        for i in 0..<railCrossings.count {
+            let approaching: Bool
+            if tram.active {
+                let d = (railCrossings[i].x - tram.x) * tram.direction
+                approaching = (d > -52 && d < 135)
+            } else {
+                approaching = false
+            }
+            railCrossings[i].isActive = approaching
+            let targetGate: CGFloat = approaching ? 1.0 : 0.0
+            if railCrossings[i].gateProgress < targetGate {
+                railCrossings[i].gateProgress = min(1, railCrossings[i].gateProgress + dt * 2.2)
+            } else if railCrossings[i].gateProgress > targetGate {
+                railCrossings[i].gateProgress = max(0, railCrossings[i].gateProgress - dt * 1.9)
+            }
+            if approaching || railCrossings[i].gateProgress > 0.05 {
+                railCrossings[i].flashPhase += dt * 7.5
+            }
+        }
+
+        // 電線のスズメ・カラス
+        updateWireBirds(dt: dt, resolvedTime: resolvedTime, weather: settings.weather)
+
+        // 朝のゴミ出しスポット（5:30〜9:10 に出現、ゴミ収集車が回収するとその場で消える）
+        let isTrashMorning = (resolvedTime == .morning) || (displayH >= 5.5 && displayH < 9.15)
         for i in 0..<trashSpots.count {
-            if isTrashMorning {
+            if isTrashMorning && !trashSpots[i].collectedToday {
                 trashSpots[i].amount = min(1, trashSpots[i].amount + dt * 0.5)
             } else {
-                trashSpots[i].amount = max(0, trashSpots[i].amount - dt * 0.6)
+                trashSpots[i].amount = max(0, trashSpots[i].amount - dt * 1.35)
+                if !isTrashMorning && trashSpots[i].amount <= 0.01 {
+                    trashSpots[i].collectedToday = false
+                }
             }
         }
 
@@ -1124,6 +1180,12 @@ final class MiniTownEngine {
                     buildings[i].familyDoorOpen = max(0, buildings[i].familyDoorOpen - dt * 3.5)
                 }
             }
+            if buildings[i].isApartmentHouse {
+                buildings[i].apartmentPhase += dt
+            }
+            if buildings[i].isNeonLoungeBuilding {
+                buildings[i].loungePhase += dt
+            }
             guard buildings[i].hasShop else { continue }
             let someoneAtDoor = people.contains { ($0.isEnteringShop || $0.isExitingShop) && $0.shopBuildingIndex == i }
             if !someoneAtDoor {
@@ -1154,27 +1216,45 @@ final class MiniTownEngine {
         }
 
         let activeCarLimit = max(1, Int(round(CGFloat(cars.count) * profile.activeCarRatio)))
+        let deliveryVanHours = (resolvedTime == .day || resolvedTime == .evening || resolvedTime == .night)
+        let garbageTruckHours = (currentTheme != .neon) && isTrashMorning && trashSpots.contains(where: { !$0.collectedToday && $0.amount > 0.2 })
         for i in 0..<cars.count {
             let isNightPatrol = cars[i].isPatrolCar && (resolvedTime == .night || resolvedTime == .lateNight)
+            let isSpecialActive: Bool = {
+                if cars[i].isPatrolCar { return isNightPatrol }
+                if cars[i].isGarbageTruck { return garbageTruckHours }
+                if cars[i].isDeliveryVan { return deliveryVanHours }
+                return i < activeCarLimit
+            }()
             if cars[i].isOffDuty {
-                let shouldActivate = cars[i].isPatrolCar ? isNightPatrol : (i < activeCarLimit)
-                if shouldActivate {
+                if isSpecialActive {
                     cars[i].isOffDuty = false
                     cars[i].x = cars[i].direction > 0 ? -80 : size.width + 80
                     cars[i].currentSpeed = cars[i].speed
                     cars[i].pickupPassengerID = nil
+                    cars[i].collectingTrashIndex = nil
                     cars[i].dwellTimer = 0
+                    cars[i].hazardTimer = 0
                 }
                 continue
             }
 
-            // タクシー乗降停車中
+            cars[i].deliveryCooldown = max(0, cars[i].deliveryCooldown - dt)
+            if cars[i].hazardTimer > 0 { cars[i].hazardTimer = max(0, cars[i].hazardTimer - dt) }
+
+            // タクシー乗降・ゴミ収集・宅配ハザード停車中
             if cars[i].dwellTimer > 0 {
                 cars[i].dwellTimer -= dt
                 cars[i].currentSpeed = 0
                 cars[i].isBraking = true
+                if let tIdx = cars[i].collectingTrashIndex, trashSpots.indices.contains(tIdx), cars[i].dwellTimer <= 1.0 {
+                    trashSpots[tIdx].collectedToday = true
+                    cars[i].collectingTrashIndex = nil
+                }
                 if cars[i].dwellTimer <= 0 {
                     cars[i].pickupPassengerID = nil
+                    cars[i].collectingTrashIndex = nil
+                    cars[i].hazardTimer = 0
                 }
                 continue
             }
@@ -1189,6 +1269,17 @@ final class MiniTownEngine {
                     let frac = max(0, (d - 16) / 62.0)
                     targetSpeed = min(targetSpeed, cars[i].speed * frac * frac)
                     if d < 22 { targetSpeed = 0 }
+                    shouldBrake = true
+                }
+            }
+
+            // 1.5. 踏切の遮断機が下りているときは手前で停車
+            for cr in railCrossings where cr.isActive || cr.gateProgress > 0.2 {
+                let d = (cr.x - cars[i].x) * cars[i].direction
+                if d > 16 && d < 88 {
+                    let frac = max(0, (d - 22) / 66.0)
+                    targetSpeed = min(targetSpeed, cars[i].speed * frac * frac)
+                    if d < 26 { targetSpeed = 0 }
                     shouldBrake = true
                 }
             }
@@ -1227,6 +1318,58 @@ final class MiniTownEngine {
                 }
             }
 
+            // 3.5. 朝のゴミ収集車：未回収のゴミ出しスポット前で一時停止して回収する！
+            if cars[i].isGarbageTruck {
+                if let tIdx = trashSpots.indices.first(where: { idx in
+                    let spot = trashSpots[idx]
+                    guard !spot.collectedToday && spot.amount > 0.35 else { return false }
+                    let d = (spot.x - cars[i].x) * cars[i].direction
+                    return d > -4 && d < 110
+                }) {
+                    let d = (trashSpots[tIdx].x - cars[i].x) * cars[i].direction
+                    if d <= 10 {
+                        cars[i].currentSpeed = 0
+                        cars[i].dwellTimer = 3.2
+                        cars[i].hazardTimer = 3.2
+                        cars[i].collectingTrashIndex = tIdx
+                        cars[i].isBraking = true
+                        continue
+                    } else {
+                        let frac = max(0.12, (d - 6) / 104.0)
+                        targetSpeed = min(targetSpeed, cars[i].speed * frac)
+                        shouldBrake = true
+                    }
+                }
+            }
+
+            // 3.6. 宅配・納品バン：コンビニや住宅の前でハザード点滅させて一時停車
+            if cars[i].isDeliveryVan && cars[i].deliveryCooldown <= 0 {
+                if let bIdx = buildings.indices.first(where: { idx in
+                    let b = buildings[idx]
+                    let isTarget = (b.hasShop && b.shopKind == .convenience) || b.isFamilyHouse || b.isApartmentHouse
+                    guard isTarget else { return false }
+                    let stopX = b.x + b.width * 0.5
+                    let d = (stopX - cars[i].x) * cars[i].direction
+                    return d > -4 && d < 96
+                }) {
+                    let stopX = buildings[bIdx].x + buildings[bIdx].width * 0.5
+                    let d = (stopX - cars[i].x) * cars[i].direction
+                    if d <= 10 {
+                        let wait = CGFloat.random(in: 5.0...7.5)
+                        cars[i].currentSpeed = 0
+                        cars[i].dwellTimer = wait
+                        cars[i].hazardTimer = wait
+                        cars[i].deliveryCooldown = CGFloat.random(in: 28...46)
+                        cars[i].isBraking = true
+                        continue
+                    } else {
+                        let frac = max(0.14, (d - 6) / 90.0)
+                        targetSpeed = min(targetSpeed, cars[i].speed * frac)
+                        shouldBrake = true
+                    }
+                }
+            }
+
             // 滑らかな加減速
             let accelRate: CGFloat = targetSpeed < cars[i].currentSpeed ? 115.0 : 58.0
             if cars[i].currentSpeed < targetSpeed {
@@ -1238,11 +1381,9 @@ final class MiniTownEngine {
             cars[i].x += cars[i].direction * cars[i].currentSpeed * dt
 
             if cars[i].direction > 0 && cars[i].x > size.width + 90 {
-                let keepActive = cars[i].isPatrolCar ? isNightPatrol : (i < activeCarLimit)
-                if !keepActive { cars[i].isOffDuty = true } else { cars[i].x = -90 }
+                if !isSpecialActive { cars[i].isOffDuty = true } else { cars[i].x = -90 }
             } else if cars[i].direction < 0 && cars[i].x < -90 {
-                let keepActive = cars[i].isPatrolCar ? isNightPatrol : (i < activeCarLimit)
-                if !keepActive { cars[i].isOffDuty = true } else { cars[i].x = size.width + 90 }
+                if !isSpecialActive { cars[i].isOffDuty = true } else { cars[i].x = size.width + 90 }
             }
         }
 
@@ -1259,13 +1400,28 @@ final class MiniTownEngine {
         for i in 0..<cyclists.count {
             let canSpawn = cyclists[i].isDelivery ? deliveryAllowed : profile.cyclistsEnabled
             if cyclists[i].active {
-                let speed = cyclists[i].baseSpeed * cyclistSpeedMult
-                cyclists[i].x += cyclists[i].direction * speed * dt
-                cyclists[i].pedalPhase += dt * (speed * 0.17)
-                cyclists[i].wheelAngle += cyclists[i].direction * dt * (speed / 3.4)
+                var stopped = false
+                for light in trafficLights where light.phase == .red || light.phase == .yellow {
+                    let d = (light.x - cyclists[i].x) * cyclists[i].direction
+                    if d > 12 && d < 28 { stopped = true; break }
+                }
+                if !stopped {
+                    for cr in railCrossings where cr.isActive || cr.gateProgress > 0.25 {
+                        let d = (cr.x - cyclists[i].x) * cyclists[i].direction
+                        if d > 16 && d < 34 { stopped = true; break }
+                    }
+                }
+                cyclists[i].isWaitingAtSignal = stopped
+                if !stopped {
+                    let speed = cyclists[i].baseSpeed * cyclistSpeedMult
+                    cyclists[i].x += cyclists[i].direction * speed * dt
+                    cyclists[i].pedalPhase += dt * (speed * 0.17)
+                    cyclists[i].wheelAngle += cyclists[i].direction * dt * (speed / 3.4)
+                }
                 if (cyclists[i].direction > 0 && cyclists[i].x > size.width + 40)
                     || (cyclists[i].direction < 0 && cyclists[i].x < -40) {
                     cyclists[i].active = false
+                    cyclists[i].isWaitingAtSignal = false
                     cyclists[i].cooldown = CGFloat.random(in: cyclists[i].isDelivery ? 10.0...22.0 : profile.cyclistCooldownRange)
                 }
             } else if canSpawn {
@@ -1468,9 +1624,94 @@ final class MiniTownEngine {
         }
     }
 
+    /// 電柱と電柱を結ぶゆるく垂れた電線上の座標を返す（描画と鳥の着地で共通利用）
+    func wirePoint(spanIndex: Int, t: CGFloat, wireIndex: Int = 0) -> CGPoint {
+        guard spanIndex >= 0 && spanIndex + 1 < utilityPoles.count else { return .zero }
+        let p0 = utilityPoles[spanIndex]
+        let p1 = utilityPoles[spanIndex + 1]
+        let x = p0.x + (p1.x - p0.x) * t
+        let y0 = p0.height - 2.4 - CGFloat(wireIndex) * 3.0
+        let y1 = p1.height - 2.4 - CGFloat(wireIndex) * 3.0
+        let spanW = abs(p1.x - p0.x)
+        let sag = min(10.5, spanW * 0.048) * 4.0 * t * (1.0 - t)
+        let y = y0 + (y1 - y0) * t - sag
+        return CGPoint(x: x, y: y)
+    }
+
+    private func updateWireBirds(dt: CGFloat, resolvedTime: TownTimeMode, weather: WeatherType) {
+        guard utilityPoles.count >= 2 else { return }
+        let badWeather = (weather == .thunderstorm || weather == .blizzard)
+        for i in 0..<wireBirds.count {
+            var b = wireBirds[i]
+            let spanCount = utilityPoles.count - 1
+            if b.spanIndex >= spanCount { b.spanIndex = max(0, spanCount - 1) }
+
+            let activeNow: Bool = {
+                if badWeather { return false }
+                if b.isCrow {
+                    return resolvedTime == .morning || resolvedTime == .evening || resolvedTime == .day
+                } else {
+                    return resolvedTime == .morning || resolvedTime == .day || resolvedTime == .evening
+                }
+            }()
+
+            if b.isFlying {
+                b.wingPhase += dt * (b.isCrow ? 11.5 : 18.0)
+                b.x += b.vx * dt
+                b.y += b.vy * dt
+                b.vy += 8.0 * dt
+                b.stateTimer -= dt
+                let target = wirePoint(spanIndex: b.spanIndex, t: b.wireT, wireIndex: 0)
+                if activeNow && b.stateTimer < 1.8 {
+                    let dx = target.x - b.x
+                    let dy = target.y - b.y
+                    b.vx += dx * dt * 2.8
+                    b.vy += (dy - 4.0) * dt * 2.8
+                    b.vx *= pow(0.35, dt)
+                    b.vy *= pow(0.35, dt)
+                    if hypot(dx, dy) < 3.5 {
+                        b.isFlying = false
+                        b.x = target.x
+                        b.y = target.y
+                        b.stateTimer = CGFloat.random(in: 9.0...24.0)
+                        b.facing = Bool.random() ? 1 : -1
+                    }
+                } else if b.stateTimer <= 0 {
+                    // 飛び去ったあとに別の電線スパンへ舞い戻る準備
+                    b.spanIndex = Int.random(in: 0..<spanCount)
+                    b.wireT = CGFloat.random(in: 0.16...0.84)
+                    let nextTarget = wirePoint(spanIndex: b.spanIndex, t: b.wireT, wireIndex: 0)
+                    b.x = nextTarget.x + (Bool.random() ? -90 : 90)
+                    b.y = nextTarget.y + CGFloat.random(in: 36...60)
+                    b.vx = (nextTarget.x - b.x) * 0.65
+                    b.vy = -12
+                    b.stateTimer = 2.6
+                }
+            } else {
+                let pt = wirePoint(spanIndex: b.spanIndex, t: b.wireT, wireIndex: 0)
+                b.x = pt.x
+                b.y = pt.y
+                b.hopPhase += dt * 2.6
+                b.stateTimer -= dt
+                if !activeNow || b.stateTimer <= 0 {
+                    b.isFlying = true
+                    b.facing = Bool.random() ? 1 : -1
+                    b.vx = b.facing * CGFloat.random(in: 32...54)
+                    b.vy = CGFloat.random(in: 16...30)
+                    b.stateTimer = CGFloat.random(in: 4.5...9.0)
+                    if spanCount > 1 {
+                        b.spanIndex = Int.random(in: 0..<spanCount)
+                        b.wireT = CGFloat.random(in: 0.16...0.84)
+                    }
+                }
+            }
+            wireBirds[i] = b
+        }
+    }
+
     private func isChatReady(_ p: TownPerson) -> Bool {
         p.groupSize == 1 && !p.isCouple && !p.isOffDuty && !p.isMergedIntoCouple
-            && p.flirtTargetID == nil && p.vendingIndex == nil && p.benchIndex == nil
+            && p.flirtTargetID == nil && p.vendingIndex == nil && p.benchIndex == nil && !p.isWaitingAtSignal
             && !p.isHailingTaxi && !p.isBoardingTaxi && !p.isShelteringRain && p.stargazeTimer <= 0
             && p.chatPartnerID == nil && p.chatCooldown <= 0
             && !p.isShoveling && p.buildingSnowmanID == nil && p.pauseTimer <= 0
@@ -1482,7 +1723,7 @@ final class MiniTownEngine {
 
     private func isFlirtReady(_ p: TownPerson) -> Bool {
         p.groupSize == 1 && !p.isCouple && !p.isOffDuty && !p.isMergedIntoCouple && !p.hasDog
-            && p.flirtTargetID == nil && p.flirtCooldown <= 0 && p.vendingIndex == nil && p.benchIndex == nil
+            && p.flirtTargetID == nil && p.flirtCooldown <= 0 && p.vendingIndex == nil && p.benchIndex == nil && !p.isWaitingAtSignal
             && !p.isHailingTaxi && !p.isBoardingTaxi && !p.isShelteringRain && p.stargazeTimer <= 0
             && p.chatPartnerID == nil && p.stopIndex == nil
             && !p.isRiding && !p.isBoarding && !p.isAlighting
@@ -2070,6 +2311,9 @@ final class MiniTownEngine {
         vendingMachines.removeAll()
         benches.removeAll()
         trashSpots.removeAll()
+        railCrossings.removeAll()
+        utilityPoles.removeAll()
+        wireBirds.removeAll()
         tram = TownTram(x: -120, direction: 1, speed: 52, length: 68, height: 18, active: false, cooldown: 5.0)
         let isNeon = (currentTheme == .neon)
 
@@ -2224,6 +2468,42 @@ final class MiniTownEngine {
                     buildings[fIdx].hasClothesline = false
                 }
             }
+
+            // いつもの街に「ひとり暮らしアパート（4部屋）」を配置（各スペースに1軒目安、家族の家から離す）
+            for unit in 0..<screenUnits {
+                let minX = CGFloat(unit) * unitW + 55
+                let maxX = CGFloat(unit + 1) * unitW - 55
+                let aptCandidates = buildings.indices.filter { idx in
+                    let b = buildings[idx]
+                    guard b.depthLayer == 1 && !b.hasShop && !b.isFamilyHouse && !b.isApartmentHouse
+                        && b.width >= 54 && b.height >= 50 && b.x > minX && (b.x + b.width) < maxX else { return false }
+                    let cx = b.x + b.width * 0.5
+                    return !buildings.contains(where: { $0.isFamilyHouse && abs(($0.x + $0.width * 0.5) - cx) < 160 })
+                }
+                let chosenApt = aptCandidates.first(where: { buildings[$0].roofStyle == .flat })
+                    ?? aptCandidates.max(by: { buildings[$0].width * buildings[$0].height < buildings[$1].width * buildings[$1].height })
+                if let aIdx = chosenApt {
+                    buildings[aIdx].isApartmentHouse = true
+                    buildings[aIdx].apartmentPhase = CGFloat.random(in: 0...(2 * .pi))
+                    buildings[aIdx].hasClothesline = false
+                }
+            }
+        } else {
+            // ネオン街にガラス張り雑居ビル（2Fバー＋3Fカラオケ/ラウンジ）を配置（各スペースに1軒目安）
+            let unitW = width / CGFloat(screenUnits)
+            for unit in 0..<screenUnits {
+                let minX = CGFloat(unit) * unitW + 55
+                let maxX = CGFloat(unit + 1) * unitW - 55
+                let loungeCandidates = buildings.indices.filter { idx in
+                    let b = buildings[idx]
+                    return b.depthLayer == 1 && !b.hasShop && !b.isNeonLoungeBuilding
+                        && b.width >= 54 && b.height >= 54 && b.x > minX && (b.x + b.width) < maxX
+                }
+                if let lIdx = loungeCandidates.max(by: { buildings[$0].width * buildings[$0].height < buildings[$1].width * buildings[$1].height }) {
+                    buildings[lIdx].isNeonLoungeBuilding = true
+                    buildings[lIdx].loungePhase = CGFloat.random(in: 0...(2 * .pi))
+                }
+            }
         }
 
         // ネオン街の看板（文字なし・縦型ネオン看板 & ハート型ネオン）
@@ -2252,7 +2532,7 @@ final class MiniTownEngine {
                         kind: .verticalBar,
                         flickerSeed: CGFloat.random(in: 0...(2 * .pi))
                     ))
-                } else if b.height >= 48 && CGFloat.random(in: 0...1) < 0.72 {
+                } else if !b.isNeonLoungeBuilding && b.height >= 48 && CGFloat.random(in: 0...1) < 0.72 {
                     let isHeart = CGFloat.random(in: 0...1) < 0.28
                     if isHeart {
                         neonSigns.append(TownNeonSign(
@@ -2297,7 +2577,7 @@ final class MiniTownEngine {
                         nudged = true
                     }
                     for b in buildings where (b.hasShop && abs((b.x + b.shopDoorOffset) - sx) < 34)
-                        || (b.isFamilyHouse && abs((b.x + b.width * 0.5) - sx) < (b.width * 0.5 + 24)) {
+                        || ((b.isFamilyHouse || b.isApartmentHouse) && abs((b.x + b.width * 0.5) - sx) < (b.width * 0.5 + 24)) {
                         sx += (sx < width * 0.5 ? 42 : -42)
                         nudged = true
                     }
@@ -2317,7 +2597,7 @@ final class MiniTownEngine {
             for stop in stops where abs(stop.x - clkX) < 46 { clkX += 48; nudged = true }
             for tree in trees where abs(tree.x - clkX) < 28 { clkX += 32; nudged = true }
             for b in buildings where (b.hasShop && abs((b.x + b.shopDoorOffset) - clkX) < 28)
-                || (b.isFamilyHouse && abs((b.x + b.width * 0.5) - clkX) < (b.width * 0.5 + 18)) { clkX += 34; nudged = true }
+                || ((b.isFamilyHouse || b.isApartmentHouse || b.isNeonLoungeBuilding) && abs((b.x + b.width * 0.5) - clkX) < (b.width * 0.5 + 18)) { clkX += 34; nudged = true }
             if !nudged { break }
         }
         streetClockX = max(55, min(width - 55, clkX))
@@ -2328,7 +2608,7 @@ final class MiniTownEngine {
             let crowded = stops.contains(where: { abs($0.x - lx) < 34 })
                 || abs(streetClockX - lx) < 28
                 || trees.contains(where: { abs($0.x - lx) < 18 })
-                || buildings.contains(where: { $0.isFamilyHouse && abs(($0.x + $0.width * 0.5) - lx) < ($0.width * 0.5 + 10) })
+                || buildings.contains(where: { ($0.isFamilyHouse || $0.isApartmentHouse || $0.isNeonLoungeBuilding) && abs(($0.x + $0.width * 0.5) - lx) < ($0.width * 0.5 + 10) })
             if !crowded {
                 lamps.append(StreetLamp(x: lx, height: CGFloat.random(in: 32...38)))
             }
@@ -2343,7 +2623,7 @@ final class MiniTownEngine {
             for _ in 0..<7 {
                 var nudged = false
                 for stop in stops where abs(stop.x - tx) < 42 { tx += 46; nudged = true }
-                for b in buildings where (b.hasShop || b.isFamilyHouse) && abs((b.x + b.width * 0.5) - tx) < (b.width * 0.5 + 16) { tx += 40; nudged = true }
+                for b in buildings where (b.hasShop || b.isFamilyHouse || b.isApartmentHouse || b.isNeonLoungeBuilding) && abs((b.x + b.width * 0.5) - tx) < (b.width * 0.5 + 16) { tx += 40; nudged = true }
                 for l in lamps where abs(l.x - tx) < 20 { tx += 24; nudged = true }
                 if abs(streetClockX - tx) < 32 { tx += 36; nudged = true }
                 if !nudged { break }
@@ -2380,8 +2660,8 @@ final class MiniTownEngine {
             var vx = CGFloat(idx) * vmSpan + vmSpan * 0.24
             for _ in 0..<9 {
                 var nudged = false
-                for b in buildings where (b.hasShop && abs((b.x + b.width * 0.5) - vx) < b.width * 0.5 + 12)
-                    || (b.isFamilyHouse && abs((b.x + b.width * 0.5) - vx) < b.width * 0.5 + 12) { vx += 30; nudged = true }
+                for b in buildings where (b.hasShop || b.isFamilyHouse || b.isApartmentHouse || b.isNeonLoungeBuilding)
+                    && abs((b.x + b.width * 0.5) - vx) < b.width * 0.5 + 12 { vx += 30; nudged = true }
                 for stop in stops where abs(stop.x - vx) < 34 { vx += 36; nudged = true }
                 for sig in trafficLights where abs(sig.x - vx) < 24 { vx += 28; nudged = true }
                 for l in lamps where abs(l.x - vx) < 18 { vx += 22; nudged = true }
@@ -2401,8 +2681,8 @@ final class MiniTownEngine {
             var bx = CGFloat(idx) * benchSpan + benchSpan * 0.78
             for _ in 0..<9 {
                 var nudged = false
-                for b in buildings where (b.hasShop && abs((b.x + b.width * 0.5) - bx) < b.width * 0.5 + 14)
-                    || (b.isFamilyHouse && abs((b.x + b.width * 0.5) - bx) < b.width * 0.5 + 14) { bx -= 32; nudged = true }
+                for b in buildings where (b.hasShop || b.isFamilyHouse || b.isApartmentHouse || b.isNeonLoungeBuilding)
+                    && abs((b.x + b.width * 0.5) - bx) < b.width * 0.5 + 14 { bx -= 32; nudged = true }
                 for stop in stops where abs(stop.x - bx) < 36 { bx -= 38; nudged = true }
                 for sig in trafficLights where abs(sig.x - bx) < 28 { bx -= 30; nudged = true }
                 for l in lamps where abs(l.x - bx) < 20 { bx -= 24; nudged = true }
@@ -2423,7 +2703,7 @@ final class MiniTownEngine {
                 var tx = CGFloat(idx) * trashSpan + trashSpan * 0.14
                 for _ in 0..<6 {
                     var nudged = false
-                    for b in buildings where (b.hasShop || b.isFamilyHouse) && abs((b.x + b.width * 0.5) - tx) < b.width * 0.5 + 12 { tx += 28; nudged = true }
+                    for b in buildings where (b.hasShop || b.isFamilyHouse || b.isApartmentHouse) && abs((b.x + b.width * 0.5) - tx) < b.width * 0.5 + 12 { tx += 28; nudged = true }
                     for stop in stops where abs(stop.x - tx) < 30 { tx += 34; nudged = true }
                     for vm in vendingMachines where abs(vm.x - tx) < 22 { tx += 26; nudged = true }
                     for bn in benches where abs(bn.x - tx) < 24 { tx += 28; nudged = true }
@@ -2431,6 +2711,81 @@ final class MiniTownEngine {
                 }
                 tx = max(55, min(width - 55, tx))
                 trashSpots.append(TownTrashSpot(x: tx))
+            }
+        }
+
+        // 路面電車の踏切（いつもの街の各スペースに1か所目安、電停・信号・お店・住宅・街灯と離して配置）
+        if !isNeon && width > 560 {
+            let crossingCount = max(1, min(3, screenUnits))
+            let crossingSpan = width / CGFloat(crossingCount)
+            for idx in 0..<crossingCount {
+                var cx = CGFloat(idx) * crossingSpan + crossingSpan * 0.30
+                for _ in 0..<10 {
+                    var nudged = false
+                    for stop in stops where abs(stop.x - cx) < 76 { cx += 52; nudged = true }
+                    for sig in trafficLights where abs(sig.x - cx) < 72 { cx += 48; nudged = true }
+                    for b in buildings where (b.hasShop || b.isFamilyHouse || b.isApartmentHouse) && abs((b.x + b.width * 0.5) - cx) < (b.width * 0.5 + 22) { cx += 44; nudged = true }
+                    for l in lamps where abs(l.x - cx) < 22 { cx += 26; nudged = true }
+                    for t in trees where abs(t.x - cx) < 24 { cx += 28; nudged = true }
+                    for vm in vendingMachines where abs(vm.x - cx) < 26 { cx += 30; nudged = true }
+                    for bn in benches where abs(bn.x - cx) < 28 { cx += 32; nudged = true }
+                    for tr in trashSpots where abs(tr.x - cx) < 24 { cx += 28; nudged = true }
+                    if abs(streetClockX - cx) < 36 { cx += 40; nudged = true }
+                    if !nudged { break }
+                }
+                cx = max(90, min(width - 90, cx))
+                let tooClose = stops.contains(where: { abs($0.x - cx) < 42 })
+                    || trafficLights.contains(where: { abs($0.x - cx) < 40 })
+                    || railCrossings.contains(where: { abs($0.x - cx) < 220 })
+                if !tooClose {
+                    railCrossings.append(TownRailCrossing(x: cx))
+                }
+            }
+        }
+
+        // 日本の街らしい電柱＆ゆるく垂れる電線（控えめな高さ、主要プロップの邪魔にならない位置）
+        let poleStep: CGFloat = isNeon ? 380 : 250
+        var px: CGFloat = CGFloat.random(in: 85...135)
+        while px < width - 70 {
+            var candidate = px
+            for _ in 0..<5 {
+                var nudged = false
+                for b in buildings where (b.isFamilyHouse || b.isApartmentHouse || b.isNeonLoungeBuilding)
+                    && abs((b.x + b.width * 0.5) - candidate) < (b.width * 0.5 + 10) { candidate += 32; nudged = true }
+                for stop in stops where abs(stop.x - candidate) < 28 { candidate += 32; nudged = true }
+                for sig in trafficLights where abs(sig.x - candidate) < 22 { candidate += 26; nudged = true }
+                for cr in railCrossings where abs(cr.x - candidate) < 26 { candidate += 30; nudged = true }
+                if abs(streetClockX - candidate) < 26 { candidate += 30; nudged = true }
+                if !nudged { break }
+            }
+            if candidate < width - 55 {
+                utilityPoles.append(TownUtilityPole(
+                    x: candidate,
+                    height: CGFloat.random(in: 50...58),
+                    hasTransformer: (utilityPoles.count % 2 == 0)
+                ))
+            }
+            px = candidate + CGFloat.random(in: (poleStep * 0.85)...(poleStep * 1.15))
+        }
+
+        // 電線に止まるスズメ＆カラス（各スパンに1〜2羽）
+        if utilityPoles.count >= 2 {
+            let spanCount = utilityPoles.count - 1
+            let birdCount = min(10, max(3, spanCount + (isNeon ? 0 : 2)))
+            for idx in 0..<birdCount {
+                let span = idx % spanCount
+                let t = CGFloat.random(in: 0.18...0.82)
+                let pt = wirePoint(spanIndex: span, t: t, wireIndex: 0)
+                wireBirds.append(TownWireBird(
+                    spanIndex: span,
+                    wireT: t,
+                    isCrow: (idx % 3 == 0),
+                    facing: Bool.random() ? 1 : -1,
+                    isFlying: false,
+                    x: pt.x,
+                    y: pt.y,
+                    stateTimer: CGFloat.random(in: 8...24)
+                ))
             }
         }
 
@@ -2541,6 +2896,33 @@ final class MiniTownEngine {
                 isPatrolCar: isPatrol
             ))
         }
+
+        // 生活車両：いつもの街には朝のゴミ収集車1台、両方の街にハザード停車する宅配・納品バン1台を追加
+        if !isNeon {
+            cars.append(TownCar(
+                x: -70,
+                direction: 1,
+                speed: 44,
+                currentSpeed: 44,
+                length: 33,
+                height: 14.5,
+                colorHue: 0.56,
+                isGarbageTruck: true,
+                isOffDuty: true
+            ))
+        }
+        cars.append(TownCar(
+            x: width * 0.25,
+            direction: isNeon ? -1 : 1,
+            speed: 54,
+            currentSpeed: 54,
+            length: 29,
+            height: 13.0,
+            colorHue: 0.0,
+            isDeliveryVan: true,
+            deliveryCooldown: CGFloat.random(in: 6...14),
+            isOffDuty: false
+        ))
 
         // Cyclists & food delivery riders (フードデリバリー配達員はいつもの街・ネオン街どちらも走る！)
         let cyclistCount = isNeon ? max(1, min(3, screenUnits)) : max(2, min(5, screenUnits + 1))

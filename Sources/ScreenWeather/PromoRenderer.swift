@@ -923,6 +923,14 @@ enum PromoRenderer {
                     overlapWarnings.append("VM@\(Int(vm.x)) overlaps Bench@\(Int(bn.x))")
                 }
             }
+            for cr in t.railCrossings {
+                for sig in t.trafficLights where abs(sig.x - cr.x) < 30 {
+                    overlapWarnings.append("Crossing@\(Int(cr.x)) overlaps Signal@\(Int(sig.x))")
+                }
+                for st in t.stops where abs(st.x - cr.x) < 30 {
+                    overlapWarnings.append("Crossing@\(Int(cr.x)) overlaps Stop@\(Int(st.x))")
+                }
+            }
 
             for frame in 0..<(seconds * 60) {
                 engine.step(dt: dt, settings: snap())
@@ -963,13 +971,20 @@ enum PromoRenderer {
         let famX = engine.town.buildings.first(where: { $0.isFamilyHouse }).map { $0.x + $0.width * 0.5 } ?? 720
         saveStrip(name: "01_res_rain_night_family.png", focusX: famX, zoom: 2.2, bg: NSColor(calibratedRed: 0.05, green: 0.07, blue: 0.13, alpha: 1))
 
-        // 2. Residential: Day + Clear (checks visibility on bright/white window background!)
+        // 2. Residential: Morning + Clear (checks apartment house, utility poles/birds, crossing, morning trash & garbage truck)
+        state.weather = .off
+        state.townTimeMode = .morning
+        checkClusterAndStats(label: "Residential Morning Rush", seconds: 25)
+        let aptX = engine.town.buildings.first(where: { $0.isApartmentHouse }).map { $0.x + $0.width * 0.5 } ?? famX + 260
+        saveStrip(name: "06_res_morning_apt_crossing.png", focusX: aptX, zoom: 2.2, bg: NSColor(calibratedRed: 0.90, green: 0.92, blue: 0.96, alpha: 1))
+
+        // 2b. Residential: Day + Clear (checks visibility on bright/white window background!)
         state.weather = .off
         state.townTimeMode = .day
         for _ in 0..<180 { engine.step(dt: dt, settings: snap()) }
         saveStrip(name: "02_res_day_bright_bg.png", focusX: famX, zoom: 2.0, bg: NSColor(calibratedRed: 0.94, green: 0.95, blue: 0.97, alpha: 1))
 
-        // 3. Neon District: Rain + Night (checks neon reflections, ramen stall, patrol car, taxi hailing, hotel, signals)
+        // 3. Neon District: Rain + Night (checks neon reflections, ramen stall, patrol car, taxi hailing, hotel, signals, lounge)
         state.townTheme = .neon
         state.weather = .rain
         state.townTimeMode = .night
@@ -979,6 +994,9 @@ enum PromoRenderer {
 
         let hotelX = engine.town.buildings.first(where: { $0.hasShop && $0.shopKind == .hotel }).map { $0.x + $0.width * 0.5 } ?? 900
         saveStrip(name: "04_neon_rain_night_hotel.png", focusX: hotelX, zoom: 2.2, bg: NSColor(calibratedRed: 0.04, green: 0.04, blue: 0.10, alpha: 1))
+
+        let loungeX = engine.town.buildings.first(where: { $0.isNeonLoungeBuilding }).map { $0.x + $0.width * 0.5 } ?? hotelX + 260
+        saveStrip(name: "07_neon_night_lounge.png", focusX: loungeX, zoom: 2.2, bg: NSColor(calibratedRed: 0.04, green: 0.04, blue: 0.10, alpha: 1))
 
         // 4. Neon District: Clear + Late Night (checks touts, flirter, patrol car, ramen stall)
         state.weather = .off

@@ -89,6 +89,12 @@ struct TownBuilding {
     var familyDoorOffset: CGFloat = 10
     var familyDoorOpen: CGFloat = 0
     var familyDoorCooldown: CGFloat = 12
+    // (8) ひとり暮らしアパート（いつもの街・4部屋でPC作業/スマホ寝落ち/筋トレ/TV）
+    var isApartmentHouse: Bool = false
+    var apartmentPhase: CGFloat = 0
+    // (9) ネオン街のガラス張り雑居ビル（2Fバーカウンター＋3Fカラオケ/ラウンジ）
+    var isNeonLoungeBuilding: Bool = false
+    var loungePhase: CGFloat = 0
 
     var roofTopY: CGFloat {
         height + roofHeight
@@ -214,6 +220,8 @@ struct TownPerson {
     var isSprintingForTram: Bool = false
     var dogSniffTimer: CGFloat = 0
     var dogSniffCooldown: CGFloat = 0
+    var isWaitingAtSignal: Bool = false
+    var signalStopOffset: CGFloat = CGFloat.random(in: 8...18)
 }
 
 struct TownCyclist {
@@ -225,6 +233,7 @@ struct TownCyclist {
     var frameHue: CGFloat
     var raincoatHue: CGFloat
     var isDelivery: Bool = false  // 背中に四角いフードデリバリーバッグ
+    var isWaitingAtSignal: Bool = false
     var active: Bool
     var cooldown: CGFloat
 }
@@ -248,7 +257,12 @@ struct TownCar {
     var colorHue: CGFloat
     var isTaxi: Bool = false
     var isPatrolCar: Bool = false
+    var isGarbageTruck: Bool = false   // 朝のゴミ収集車（青い車体＋オレンジ回転灯）
+    var isDeliveryVan: Bool = false    // 宅配・コンビニ納品バン（ハザード点滅で一時停車）
     var isBraking: Bool = false
+    var hazardTimer: CGFloat = 0       // > 0 の間ハザードランプ点滅
+    var deliveryCooldown: CGFloat = 0
+    var collectingTrashIndex: Int? = nil
     var dwellTimer: CGFloat = 0
     var pickupPassengerID: UUID? = nil
     var isOffDuty: Bool = false
@@ -298,10 +312,42 @@ struct TownBench {
     let x: CGFloat
 }
 
-/// 朝のゴミ出しスポット（青いカラスよけネット＋白いゴミ袋、朝9時過ぎに回収されて消える）
+/// 朝のゴミ出しスポット（青いカラスよけネット＋白いゴミ袋、ゴミ収集車が回収すると消える）
 struct TownTrashSpot {
     let x: CGFloat
     var amount: CGFloat = 0
+    var collectedToday: Bool = false
+}
+
+/// 路面電車の踏切（電車接近で赤ランプ交互点滅＆黄黒の遮断機が下りる）
+struct TownRailCrossing {
+    let x: CGFloat
+    var isActive: Bool = false
+    var gateProgress: CGFloat = 0     // 0 = 上がっている, 1 = 下りている
+    var flashPhase: CGFloat = 0
+}
+
+/// 街の電柱とゆるく垂れる電線（控えめな高さ）
+struct TownUtilityPole {
+    let x: CGFloat
+    let height: CGFloat
+    let hasTransformer: Bool
+}
+
+/// 電線に止まって休んだり飛び立ったりするスズメ・カラス
+struct TownWireBird {
+    var spanIndex: Int                // pole[spanIndex] と pole[spanIndex + 1] の間
+    var wireT: CGFloat                // 0.16 ... 0.84
+    var isCrow: Bool                  // true = カラス(朝夕), false = スズメ(昼)
+    var facing: CGFloat               // +1 or -1
+    var isFlying: Bool = false
+    var x: CGFloat = 0
+    var y: CGFloat = 0
+    var vx: CGFloat = 0
+    var vy: CGFloat = 0
+    var wingPhase: CGFloat = CGFloat.random(in: 0...(2 * .pi))
+    var hopPhase: CGFloat = CGFloat.random(in: 0...(2 * .pi))
+    var stateTimer: CGFloat = CGFloat.random(in: 6...20)
 }
 
 struct TownTram {
