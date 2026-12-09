@@ -915,6 +915,14 @@ enum PromoRenderer {
                     overlapWarnings.append("Ramen@\(Int(st.x)) overlaps Lamp@\(Int(l.x))")
                 }
             }
+            for vm in t.vendingMachines {
+                for l in t.lamps where abs(l.x - vm.x) < 14 {
+                    overlapWarnings.append("VM@\(Int(vm.x)) overlaps Lamp@\(Int(l.x))")
+                }
+                for bn in t.benches where abs(bn.x - vm.x) < 16 {
+                    overlapWarnings.append("VM@\(Int(vm.x)) overlaps Bench@\(Int(bn.x))")
+                }
+            }
 
             for frame in 0..<(seconds * 60) {
                 engine.step(dt: dt, settings: snap())

@@ -20,7 +20,16 @@ enum ShopKind {
     case bookstore
     case izakaya
     case laundromat
+    case convenience
     case hotel
+}
+
+/// 歩行者のリアルな日常属性
+enum PersonArchetype {
+    case casual
+    case salaryman   // スーツ＋革のブリーフケース
+    case student     // リュックサック
+    case traveler    // キャリーケースを引く
 }
 
 enum NeonSignKind {
@@ -193,6 +202,18 @@ struct TownPerson {
     var isBoardingTaxi: Bool = false
     // (14) 家族の家の玄関からの帰宅/出勤演出
     var familyHouseIndex: Int? = nil
+    // (15) リアルな日常属性＆細かな行動
+    var archetype: PersonArchetype = .casual
+    var bagIsWhiteKonbini: Bool = false
+    var vendingIndex: Int? = nil
+    var vendingTimer: CGFloat = 0
+    var vendingCooldown: CGFloat = 0
+    var benchIndex: Int? = nil
+    var benchTimer: CGFloat = 0
+    var benchCooldown: CGFloat = 0
+    var isSprintingForTram: Bool = false
+    var dogSniffTimer: CGFloat = 0
+    var dogSniffCooldown: CGFloat = 0
 }
 
 struct TownCyclist {
@@ -203,6 +224,7 @@ struct TownCyclist {
     var wheelAngle: CGFloat
     var frameHue: CGFloat
     var raincoatHue: CGFloat
+    var isDelivery: Bool = false  // 背中に四角いフードデリバリーバッグ
     var active: Bool
     var cooldown: CGFloat
 }
@@ -262,6 +284,24 @@ struct TownRamenStall {
     var steamTimer: CGFloat = 0
     var guestCount: Int = 2
     var phase: CGFloat = CGFloat.random(in: 0...(2 * .pi))
+}
+
+/// 街角の光る自動販売機（通りすがりの人が立ち止まって缶を買う）
+struct TownVendingMachine {
+    let x: CGFloat
+    let accentHue: CGFloat
+    var inUse: Bool = false
+}
+
+/// 街角の木製ベンチ（休憩・スマホチェック・酔っ払いの一休み）
+struct TownBench {
+    let x: CGFloat
+}
+
+/// 朝のゴミ出しスポット（青いカラスよけネット＋白いゴミ袋、朝9時過ぎに回収されて消える）
+struct TownTrashSpot {
+    let x: CGFloat
+    var amount: CGFloat = 0
 }
 
 struct TownTram {

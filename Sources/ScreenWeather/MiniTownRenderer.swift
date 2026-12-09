@@ -113,7 +113,7 @@ extension MiniTownEngine {
                 let isOpen: Bool = {
                     switch b.shopKind {
                     case .izakaya: return profile.izakayaOpen
-                    case .laundromat, .hotel: return true
+                    case .laundromat, .hotel, .convenience: return true
                     case .cafe, .bookstore: return profile.cafeOpen
                     }
                 }()
@@ -146,7 +146,7 @@ extension MiniTownEngine {
             drawPuddlesAndRipples(in: ctx, alpha: alpha, lighting: lighting)
         }
 
-        // 4.5. 路面電車の電停 & 街角のポール時計 & 小さな信号機 & 深夜のラーメン屋台
+        // 4.5. 路面電車の電停 & 街角のポール時計 & 小さな信号機 & 自販機 & ベンチ & 朝のゴミ出し & 深夜のラーメン屋台
         for stop in stops where stop.x >= visMinX && stop.x <= visMaxX {
             drawTramStop(stop, in: ctx, alpha: alpha, lighting: lighting)
         }
@@ -155,6 +155,15 @@ extension MiniTownEngine {
         }
         for signal in trafficLights where signal.x >= visMinX && signal.x <= visMaxX {
             drawTrafficLight(signal, in: ctx, alpha: alpha, lighting: lighting)
+        }
+        for vm in vendingMachines where vm.x >= visMinX && vm.x <= visMaxX {
+            drawVendingMachine(vm, in: ctx, alpha: alpha, lighting: lighting)
+        }
+        for bench in benches where bench.x >= visMinX && bench.x <= visMaxX {
+            drawBench(bench, in: ctx, alpha: alpha)
+        }
+        for trash in trashSpots where trash.amount > 0.03 && trash.x >= visMinX && trash.x <= visMaxX {
+            drawTrashSpot(trash, in: ctx, alpha: alpha * trash.amount)
         }
         for stall in ramenStalls where stall.fade > 0.02 && stall.x >= visMinX && stall.x <= visMaxX {
             drawRamenStall(stall, in: ctx, alpha: alpha * stall.fade, lighting: lighting)
@@ -636,7 +645,8 @@ extension MiniTownEngine {
         ctx.setLineCap(.round)
         ctx.setLineJoin(.round)
 
-        let usingPhone = p.phoneTimer > 0 && !p.isShoveling && !p.isSweeping && p.buildingSnowmanID == nil && !chatting && sit < 0.1
+        let onBench = p.benchIndex != nil && sit > 0.2
+        let usingPhone = p.phoneTimer > 0 && !p.isShoveling && !p.isSweeping && p.buildingSnowmanID == nil && !chatting && (sit < 0.1 || onBench)
         let flirting = p.flirtTargetID != nil
         let stargazing = p.stargazeTimer > 0
         // Slight lean forward in snow/blizzard or when shoveling
@@ -644,6 +654,7 @@ extension MiniTownEngine {
         var leanX: CGFloat = p.isShoveling ? shovelLean : (weather.isSnowy ? p.direction * 1.6 : 0)
         if usingPhone { leanX += p.direction * 0.85 }
         if flirting { leanX += p.direction * (0.9 + max(0, sin(clock * 6.0)) * 0.9) }
+        if p.isSprintingForTram { leanX += p.direction * 2.4 }
         if stargazing { leanX -= p.direction * 0.85 }
         if p.isShelteringRain { leanX += p.direction * 0.45 }
         if p.isSweeping { leanX = p.direction * (1.3 + sin(p.sweepPhase) * 1.0) }
@@ -652,15 +663,24 @@ extension MiniTownEngine {
         if still && !chatting && !p.isShoveling && !stargazing { leanX += sin(p.idlePhase) * 0.3 }
         leanX += sit * sin(p.idlePhase) * 0.5
 
-        let hipY = baseY + h * 0.40 * (1 - 0.55 * sit) + bob
-        let shoulderY = baseY + h * (0.76 - 0.20 * sit) + bob - bowT * 0.8 - (p.isShelteringRain ? 0.5 : 0)
-        let headY = baseY + h * (0.90 - 0.22 * sit) + bob - nod * 0.9 - bowT * 1.6 - (usingPhone ? 0.65 : 0) + (stargazing ? 0.55 : 0) - (p.isShelteringRain ? 0.5 : 0)
+        let seatLift: CGFloat = onBench ? 2.4 * sit : 0
+        let hipY = baseY + h * 0.40 * (1 - 0.55 * sit) + seatLift + bob
+        let shoulderY = baseY + h * (0.76 - 0.20 * sit) + seatLift + bob - bowT * 0.8 - (p.isShelteringRain ? 0.5 : 0)
+        let headY = baseY + h * (0.90 - 0.22 * sit) + seatLift + bob - nod * 0.9 - bowT * 1.6 - (usingPhone ? 0.65 : 0) + (stargazing ? 0.55 : 0) - (p.isShelteringRain ? 0.5 : 0)
 
         // Legs (slightly lifted shade so dark backgrounds don't swallow silhouettes at night)
         ctx.setStrokeColor(NSColor(calibratedRed: 0.22, green: 0.25, blue: 0.34, alpha: alpha * 0.95).cgColor)
         ctx.setLineWidth(1.6)
         ctx.beginPath()
-        if sit > 0.5 {
+        if onBench {
+            // Seated on a street bench with knees bent cleanly and feet on the ground
+            let kneeX = baseX + p.direction * 3.1 * sit
+            let kneeY = hipY - 0.4
+            let footX = baseX + p.direction * 3.5 * sit
+            ctx.move(to: CGPoint(x: baseX, y: hipY))
+            ctx.addLine(to: CGPoint(x: kneeX, y: kneeY))
+            ctx.addLine(to: CGPoint(x: footX, y: baseY + 0.3))
+        } else if sit > 0.5 {
             // Seated on the picnic sheet with knees tucked forward
             let kneeX = baseX + p.direction * 3.6 * sit
             let kneeY = baseY + 2.6 * sit
@@ -731,6 +751,81 @@ extension MiniTownEngine {
             // 小さな黒サングラス
             ctx.setFillColor(NSColor(calibratedWhite: 0.06, alpha: alpha * 0.95).cgColor)
             ctx.fill(CGRect(x: hx + (p.direction > 0 ? 0.1 : -2.2), y: headY - 0.4, width: 2.1, height: 1.0))
+        }
+
+        // 自販機のボタンを押す／下の取り出し口から缶を取る仕草
+        if p.vendingIndex != nil {
+            let reachLow = p.vendingTimer < 1.2
+            let armY = reachLow ? (hipY - 1.2) : (shoulderY - 0.6)
+            ctx.setStrokeColor(NSColor(calibratedRed: 0.23, green: 0.26, blue: 0.36, alpha: alpha * 0.96).cgColor)
+            ctx.setLineWidth(1.25)
+            ctx.beginPath()
+            ctx.move(to: CGPoint(x: baseX + leanX + p.direction * 1.0, y: shoulderY - 0.6))
+            ctx.addLine(to: CGPoint(x: baseX + leanX + p.direction * 3.8, y: armY))
+            ctx.strokePath()
+        }
+
+        // リアルな日常属性の持ち物（会社員の白シャツ＆革ブリーフケース、学生のリュック、旅行者のキャリーケース）
+        if p.groupSize == 1 && !p.isCouple && !p.canFlirt && !p.isShoveling && !p.isSweeping && sit < 0.3 {
+            switch p.archetype {
+            case .salaryman:
+                // 胸元の控えめな白シャツVネック
+                let vCollar = CGMutablePath()
+                vCollar.move(to: CGPoint(x: baseX + leanX - 0.75 + p.direction * 0.35, y: shoulderY))
+                vCollar.addLine(to: CGPoint(x: baseX + leanX + 0.75 + p.direction * 0.35, y: shoulderY))
+                vCollar.addLine(to: CGPoint(x: baseX + leanX + p.direction * 0.4, y: shoulderY - 2.0))
+                vCollar.closeSubpath()
+                ctx.setFillColor(NSColor(calibratedWhite: 0.90, alpha: alpha * 0.85).cgColor)
+                ctx.addPath(vCollar)
+                ctx.fillPath()
+
+                // 手に提げたダークブラウンの革ブリーフケース
+                if p.bagTimer <= 0 {
+                    let swing = still ? 0 : stride * 0.45
+                    let bx = baseX + p.direction * 2.6 + swing
+                    let by = hipY - 3.6
+                    ctx.setFillColor(NSColor(calibratedRed: 0.24, green: 0.16, blue: 0.13, alpha: alpha * 0.95).cgColor)
+                    ctx.addPath(CGPath(roundedRect: CGRect(x: bx - 2.2, y: by, width: 4.4, height: 3.1), cornerWidth: 0.6, cornerHeight: 0.6, transform: nil))
+                    ctx.fillPath()
+                    ctx.setStrokeColor(NSColor(calibratedWhite: 0.68, alpha: alpha * 0.35).cgColor)
+                    ctx.setLineWidth(0.5)
+                    ctx.stroke(CGRect(x: bx - 2.2, y: by, width: 4.4, height: 3.1))
+                }
+            case .student:
+                // 背中のリュックサック
+                let rx = baseX + leanX - p.direction * 2.7
+                let ry = hipY + 0.4
+                ctx.setFillColor(NSColor(calibratedRed: 0.16, green: 0.22, blue: 0.32, alpha: alpha * 0.96).cgColor)
+                ctx.addPath(CGPath(roundedRect: CGRect(x: rx - 1.5, y: ry, width: 3.0, height: 4.8), cornerWidth: 1.0, cornerHeight: 1.0, transform: nil))
+                ctx.fillPath()
+                ctx.setStrokeColor(NSColor(calibratedRed: 0.82, green: 0.86, blue: 0.94, alpha: alpha * 0.32).cgColor)
+                ctx.setLineWidth(0.5)
+                ctx.stroke(CGRect(x: rx - 1.5, y: ry, width: 3.0, height: 4.8))
+            case .traveler:
+                // 後ろに引いて転がすキャリーケース
+                let cx = baseX - p.direction * 6.8
+                let cy = baseY + 1.0
+                // 伸縮ハンドル
+                ctx.setStrokeColor(NSColor(calibratedWhite: 0.72, alpha: alpha * 0.85).cgColor)
+                ctx.setLineWidth(0.8)
+                ctx.beginPath()
+                ctx.move(to: CGPoint(x: baseX - p.direction * 2.0, y: hipY - 0.5))
+                ctx.addLine(to: CGPoint(x: cx + p.direction * 0.8, y: cy + 5.6))
+                ctx.strokePath()
+                // スーツケース本体
+                ctx.setFillColor(NSColor(calibratedRed: 0.28, green: 0.32, blue: 0.40, alpha: alpha * 0.96).cgColor)
+                ctx.addPath(CGPath(roundedRect: CGRect(x: cx - 2.2, y: cy, width: 4.4, height: 5.8), cornerWidth: 0.9, cornerHeight: 0.9, transform: nil))
+                ctx.fillPath()
+                ctx.setStrokeColor(NSColor(calibratedWhite: 0.84, alpha: alpha * 0.40).cgColor)
+                ctx.setLineWidth(0.55)
+                ctx.stroke(CGRect(x: cx - 2.2, y: cy, width: 4.4, height: 5.8))
+                // 小さなキャスター
+                ctx.setFillColor(NSColor(calibratedWhite: 0.10, alpha: alpha).cgColor)
+                ctx.fillEllipse(in: CGRect(x: cx - 1.7, y: baseY, width: 1.3, height: 1.3))
+                ctx.fillEllipse(in: CGRect(x: cx + 0.5, y: baseY, width: 1.3, height: 1.3))
+            case .casual:
+                break
+            }
         }
 
         // タクシーを呼ぶために片手を高く挙げる仕草
@@ -1031,21 +1126,32 @@ extension MiniTownEngine {
             ctx.restoreGState()
         }
 
-        // 買い物帰りの小さな茶色い紙袋
+        // 買い物帰りの小さな袋（コンビニ帰りは白いレジ袋、カフェ/本屋は茶色い紙袋）
         if p.bagTimer > 0 && !p.isShoveling && !p.isSweeping && p.buildingSnowmanID == nil {
             let bagSide: CGFloat = -p.direction
             let swingX = still ? 0 : -stride * 0.35
             let bx = baseX + bagSide * 3.6 + swingX
             let by = hipY - 3.0
-            ctx.setFillColor(NSColor(calibratedRed: 0.74, green: 0.56, blue: 0.36, alpha: alpha * 0.94).cgColor)
-            ctx.addPath(CGPath(roundedRect: CGRect(x: bx - 1.8, y: by, width: 3.6, height: 4.2), cornerWidth: 0.5, cornerHeight: 0.5, transform: nil))
-            ctx.fillPath()
-            // 紙袋の取っ手
-            ctx.setStrokeColor(NSColor(calibratedRed: 0.86, green: 0.72, blue: 0.52, alpha: alpha * 0.85).cgColor)
-            ctx.setLineWidth(0.7)
-            ctx.beginPath()
-            ctx.addArc(center: CGPoint(x: bx, y: by + 4.2), radius: 1.1, startAngle: 0, endAngle: .pi, clockwise: false)
-            ctx.strokePath()
+            if p.bagIsWhiteKonbini {
+                ctx.setFillColor(NSColor(calibratedRed: 0.94, green: 0.96, blue: 0.98, alpha: alpha * 0.88).cgColor)
+                ctx.addPath(CGPath(roundedRect: CGRect(x: bx - 1.7, y: by, width: 3.4, height: 3.8), cornerWidth: 0.9, cornerHeight: 0.9, transform: nil))
+                ctx.fillPath()
+                ctx.setStrokeColor(NSColor(calibratedWhite: 1.0, alpha: alpha * 0.75).cgColor)
+                ctx.setLineWidth(0.65)
+                ctx.beginPath()
+                ctx.addArc(center: CGPoint(x: bx, y: by + 3.8), radius: 1.0, startAngle: 0, endAngle: .pi, clockwise: false)
+                ctx.strokePath()
+            } else {
+                ctx.setFillColor(NSColor(calibratedRed: 0.74, green: 0.56, blue: 0.36, alpha: alpha * 0.94).cgColor)
+                ctx.addPath(CGPath(roundedRect: CGRect(x: bx - 1.8, y: by, width: 3.6, height: 4.2), cornerWidth: 0.5, cornerHeight: 0.5, transform: nil))
+                ctx.fillPath()
+                // 紙袋の取っ手
+                ctx.setStrokeColor(NSColor(calibratedRed: 0.86, green: 0.72, blue: 0.52, alpha: alpha * 0.85).cgColor)
+                ctx.setLineWidth(0.7)
+                ctx.beginPath()
+                ctx.addArc(center: CGPoint(x: bx, y: by + 4.2), radius: 1.1, startAngle: 0, endAngle: .pi, clockwise: false)
+                ctx.strokePath()
+            }
         }
 
         // Cute floating heart when sharing the user's mouse umbrella!
@@ -1691,6 +1797,10 @@ extension MiniTownEngine {
         }
         if b.shopKind == .laundromat {
             drawLaundromatFront(b, inShopCount: inShopCount, weather: weather, shopLeft: shopLeft, shopW: shopW, in: ctx, alpha: alpha, lighting: lighting)
+            return
+        }
+        if b.shopKind == .convenience {
+            drawConvenienceFront(b, inShopCount: inShopCount, shopLeft: shopLeft, shopW: shopW, in: ctx, alpha: alpha, lighting: lighting)
             return
         }
         if b.shopKind == .hotel {
@@ -2373,6 +2483,115 @@ extension MiniTownEngine {
         ctx.setStrokeColor(NSColor(calibratedWhite: 0.98, alpha: alpha * 0.9).cgColor)
         ctx.setLineWidth(0.85)
         ctx.strokeEllipse(in: CGRect(x: badgeC.x - 1.1, y: badgeC.y - 1.1, width: 2.2, height: 2.2))
+
+        ctx.restoreGState()
+    }
+
+    /// 24時間営業コンビニ（日本の定番3色ライン看板・明るい白色蛍光灯・雑誌棚＆陳列棚・自動ドア）
+    private func drawConvenienceFront(
+        _ b: TownBuilding,
+        inShopCount: Int,
+        shopLeft: CGFloat,
+        shopW: CGFloat,
+        in ctx: CGContext,
+        alpha: CGFloat,
+        lighting: TownLighting
+    ) {
+        let doorCenterX = b.x + b.shopDoorOffset
+        let doorW: CGFloat = 7.4
+        let doorH: CGFloat = 13.5
+        let winLeft = shopLeft + 0.8
+        let winW = max(18, (doorCenterX - doorW * 0.5) - winLeft - 2.2)
+        let winH: CGFloat = 12.2
+        let winY: CGFloat = 2.0
+        let winRect = CGRect(x: winLeft, y: winY, width: winW, height: winH)
+
+        ctx.saveGState()
+        ctx.setLineCap(.round)
+        ctx.setLineJoin(.round)
+
+        // 24時間明るく歩道を照らすコンビニの白い蛍光灯ハロー
+        let glowStrength = max(0.55, lighting.lampGlowAlpha)
+        if let grad = CGGradient(
+            colorsSpace: CGColorSpaceCreateDeviceRGB(),
+            colors: [
+                NSColor(calibratedRed: 0.96, green: 0.98, blue: 1.0, alpha: 0.30 * glowStrength * alpha).cgColor,
+                NSColor(calibratedRed: 0.90, green: 0.96, blue: 1.0, alpha: 0).cgColor
+            ] as CFArray,
+            locations: [0, 1]
+        ) {
+            let glowC = CGPoint(x: winLeft + winW * 0.5, y: winY + winH * 0.5)
+            ctx.drawRadialGradient(grad, startCenter: glowC, startRadius: 2, endCenter: glowC, endRadius: winW * 1.05, options: [])
+        }
+
+        // 明るい清潔感のある店内背景
+        ctx.setFillColor(NSColor(calibratedRed: 0.95, green: 0.98, blue: 1.0, alpha: (0.62 + 0.34 * glowStrength) * alpha).cgColor)
+        ctx.fill(winRect)
+
+        ctx.saveGState()
+        ctx.clip(to: winRect)
+
+        // 天井の明るい蛍光灯バー
+        ctx.setFillColor(NSColor(calibratedWhite: 1.0, alpha: 0.96 * alpha).cgColor)
+        ctx.fill(CGRect(x: winLeft + 2.0, y: winY + winH - 1.3, width: winW - 4.0, height: 1.0))
+
+        // 窓際の低い雑誌ラック＆カラフルな表紙ドット
+        ctx.setFillColor(NSColor(calibratedRed: 0.72, green: 0.76, blue: 0.80, alpha: 0.9 * alpha).cgColor)
+        ctx.fill(CGRect(x: winLeft + 1.0, y: winY, width: winW * 0.52, height: 4.0))
+        let magColors: [NSColor] = [
+            NSColor(calibratedRed: 0.92, green: 0.34, blue: 0.32, alpha: 0.85 * alpha),
+            NSColor(calibratedRed: 0.28, green: 0.66, blue: 0.92, alpha: 0.85 * alpha),
+            NSColor(calibratedRed: 0.96, green: 0.78, blue: 0.24, alpha: 0.85 * alpha),
+            NSColor(calibratedRed: 0.32, green: 0.78, blue: 0.46, alpha: 0.85 * alpha)
+        ]
+        var mx = winLeft + 2.0
+        var mIdx = 0
+        while mx < winLeft + winW * 0.52 - 2.2 {
+            ctx.setFillColor(magColors[mIdx % magColors.count].cgColor)
+            ctx.fill(CGRect(x: mx, y: winY + 1.6, width: 1.8, height: 2.2))
+            mx += 2.5
+            mIdx += 1
+        }
+
+        // 奥の陳列棚シルエット
+        ctx.setFillColor(NSColor(calibratedRed: 0.54, green: 0.60, blue: 0.68, alpha: 0.55 * alpha).cgColor)
+        ctx.fill(CGRect(x: winLeft + winW * 0.58, y: winY, width: winW * 0.36, height: 7.4))
+
+        // 雑誌コーナーや棚の前で商品を見る客シルエット
+        let guests = min(1, b.shopResidentGuests + inShopCount)
+        if guests >= 1 {
+            let gx = winLeft + winW * 0.36 + sin(b.shopCafePhase * 0.7) * 1.4
+            ctx.setFillColor(NSColor(calibratedRed: 0.16, green: 0.20, blue: 0.28, alpha: 0.80 * alpha).cgColor)
+            ctx.fill(CGRect(x: gx - 1.5, y: winY, width: 3.0, height: 6.4))
+            ctx.fillEllipse(in: CGRect(x: gx - 1.5, y: winY + 6.6, width: 3.0, height: 3.0))
+        }
+
+        ctx.restoreGState()
+
+        // アルミ窓枠
+        ctx.setStrokeColor(NSColor(calibratedRed: 0.44, green: 0.48, blue: 0.54, alpha: alpha * 0.92).cgColor)
+        ctx.setLineWidth(0.9)
+        ctx.stroke(winRect)
+
+        // 自動ドア（開閉時に明るい白い光）
+        let doorRect = CGRect(x: doorCenterX - doorW * 0.5, y: 0.5, width: doorW, height: doorH)
+        ctx.setFillColor(NSColor(calibratedRed: 0.92, green: 0.97, blue: 1.0, alpha: (0.56 + 0.38 * max(glowStrength, b.shopDoorOpen)) * alpha).cgColor)
+        ctx.fill(doorRect)
+        ctx.setStrokeColor(NSColor(calibratedRed: 0.44, green: 0.48, blue: 0.54, alpha: alpha * 0.92).cgColor)
+        ctx.setLineWidth(0.9)
+        ctx.stroke(doorRect)
+
+        // 看板バー（白地＋日本のコンビニらしい3色水平ストライプ・文字なし）
+        let signRect = CGRect(x: shopLeft - 0.5, y: 14.5, width: shopW + 1.0, height: 3.8)
+        ctx.setFillColor(NSColor(calibratedWhite: 0.97, alpha: alpha * 0.95).cgColor)
+        ctx.fill(signRect)
+        // 緑・オレンジ・赤の極細3色ライン
+        ctx.setFillColor(NSColor(calibratedRed: 0.12, green: 0.66, blue: 0.38, alpha: alpha * 0.94).cgColor)
+        ctx.fill(CGRect(x: signRect.minX, y: signRect.maxY - 1.1, width: signRect.width, height: 1.1))
+        ctx.setFillColor(NSColor(calibratedRed: 0.96, green: 0.54, blue: 0.16, alpha: alpha * 0.94).cgColor)
+        ctx.fill(CGRect(x: signRect.minX, y: signRect.minY + 1.3, width: signRect.width, height: 0.95))
+        ctx.setFillColor(NSColor(calibratedRed: 0.88, green: 0.22, blue: 0.22, alpha: alpha * 0.94).cgColor)
+        ctx.fill(CGRect(x: signRect.minX, y: signRect.minY, width: signRect.width, height: 0.95))
 
         ctx.restoreGState()
     }
@@ -3427,6 +3646,17 @@ extension MiniTownEngine {
         ctx.addLine(to: shoulder)
         ctx.strokePath()
 
+        // フードデリバリー配達員の四角い保冷バッグ（背中にしっかり背負う）
+        if c.isDelivery {
+            let bagRect = CGRect(x: hip.x - 4.4, y: hip.y + 1.2, width: 5.2, height: 5.8)
+            ctx.setFillColor(NSColor(calibratedRed: 0.12, green: 0.15, blue: 0.18, alpha: alpha * 0.96).cgColor)
+            ctx.addPath(CGPath(roundedRect: bagRect, cornerWidth: 1.0, cornerHeight: 1.0, transform: nil))
+            ctx.fillPath()
+            // さりげないグリーンの反射ライン（文字・ロゴなし）
+            ctx.setFillColor(NSColor(calibratedRed: 0.22, green: 0.84, blue: 0.48, alpha: alpha * 0.92).cgColor)
+            ctx.fill(CGRect(x: bagRect.minX + 0.6, y: bagRect.midY - 0.5, width: bagRect.width - 1.2, height: 1.1))
+        }
+
         // ハンドルを握る腕
         ctx.setLineWidth(1.3)
         ctx.beginPath()
@@ -3916,6 +4146,8 @@ extension MiniTownEngine {
                 }
             case .laundromat:
                 drawShimmer(x: cx, width: 24.0, color: NSColor(calibratedRed: 0.68, green: 0.90, blue: 1.0, alpha: 1.0), strength: 0.22 * max(0.4, glowFactor))
+            case .convenience:
+                drawShimmer(x: cx, width: 26.0, color: NSColor(calibratedRed: 0.92, green: 0.98, blue: 1.0, alpha: 1.0), strength: 0.28 * max(0.5, glowFactor))
             case .cafe, .bookstore:
                 if lighting.lampGlowAlpha > 0.18 {
                     drawShimmer(x: cx, width: 22.0, color: NSColor(calibratedRed: 1.0, green: 0.82, blue: 0.46, alpha: 1.0), strength: 0.24 * glowFactor)
@@ -3938,6 +4170,11 @@ extension MiniTownEngine {
         // ラーメン屋台の赤提灯反射
         for stall in ramenStalls where stall.fade > 0.05 && stall.x >= visMinX && stall.x <= visMaxX {
             drawShimmer(x: stall.x, width: 24.0, color: NSColor(calibratedRed: 1.0, green: 0.42, blue: 0.22, alpha: 1.0), strength: 0.28 * stall.fade)
+        }
+
+        // 光る自動販売機の白い反射
+        for vm in vendingMachines where vm.x >= visMinX && vm.x <= visMaxX {
+            drawShimmer(x: vm.x, width: 12.0, color: NSColor(calibratedRed: 0.88, green: 0.95, blue: 1.0, alpha: 1.0), strength: 0.24 * max(0.45, glowFactor))
         }
 
         // 車のブレーキランプ＆パトカー赤色灯の路面反射
@@ -4134,7 +4371,109 @@ extension MiniTownEngine {
         ctx.restoreGState()
     }
 
-    // MARK: - レア事件イベント（尾行者 & 怪盗vsおまわりさん）
+    /// 街角の光る自動販売機（夜に白くぽつんと灯る日本の風景）
+    private func drawVendingMachine(_ vm: TownVendingMachine, in ctx: CGContext, alpha: CGFloat, lighting: TownLighting) {
+        let w: CGFloat = 8.4
+        let h: CGFloat = 14.2
+        let rect = CGRect(x: vm.x - w * 0.5, y: 0.5, width: w, height: h)
+        let glow = max(0.35, lighting.lampGlowAlpha)
+
+        ctx.saveGState()
+
+        // 夜の歩道をそっと照らす白い光暈
+        if glow > 0.2, let grad = CGGradient(
+            colorsSpace: CGColorSpaceCreateDeviceRGB(),
+            colors: [
+                NSColor(calibratedRed: 0.88, green: 0.95, blue: 1.0, alpha: 0.30 * glow * alpha).cgColor,
+                NSColor(calibratedRed: 0.82, green: 0.92, blue: 1.0, alpha: 0).cgColor
+            ] as CFArray,
+            locations: [0, 1]
+        ) {
+            let c = CGPoint(x: vm.x, y: 8.5)
+            ctx.drawRadialGradient(grad, startCenter: c, startRadius: 1.0, endCenter: c, endRadius: 14.0, options: [])
+        }
+
+        // 本体ボディ
+        ctx.setFillColor(NSColor(calibratedHue: vm.accentHue, saturation: 0.28, brightness: 0.88, alpha: alpha * 0.95).cgColor)
+        ctx.addPath(CGPath(roundedRect: rect, cornerWidth: 1.0, cornerHeight: 1.0, transform: nil))
+        ctx.fillPath()
+
+        // 明るい商品ディスプレイ窓
+        let dispRect = CGRect(x: rect.minX + 1.0, y: rect.minY + 5.6, width: w - 2.0, height: 6.8)
+        ctx.setFillColor(NSColor(calibratedRed: 0.95, green: 0.98, blue: 1.0, alpha: (0.72 + 0.25 * glow) * alpha).cgColor)
+        ctx.fill(dispRect)
+
+        // 3段の小さなドリンク缶カラー列
+        let rowCols: [NSColor] = [
+            NSColor(calibratedRed: 0.92, green: 0.26, blue: 0.24, alpha: 0.85 * alpha),
+            NSColor(calibratedRed: 0.24, green: 0.62, blue: 0.94, alpha: 0.85 * alpha),
+            NSColor(calibratedRed: 0.26, green: 0.78, blue: 0.44, alpha: 0.85 * alpha)
+        ]
+        for r in 0..<3 {
+            let ry = dispRect.minY + 1.0 + CGFloat(r) * 2.0
+            ctx.setFillColor(rowCols[r].cgColor)
+            ctx.fill(CGRect(x: dispRect.minX + 0.7, y: ry, width: dispRect.width - 1.4, height: 1.1))
+        }
+
+        // 下部の取り出し口スロット
+        ctx.setFillColor(NSColor(calibratedWhite: 0.14, alpha: alpha * 0.92).cgColor)
+        ctx.fill(CGRect(x: rect.minX + 1.4, y: rect.minY + 1.6, width: w - 2.8, height: 2.2))
+
+        // 外枠
+        ctx.setStrokeColor(NSColor(calibratedWhite: 0.26, alpha: alpha * 0.75).cgColor)
+        ctx.setLineWidth(0.6)
+        ctx.stroke(rect)
+
+        ctx.restoreGState()
+    }
+
+    /// 街角のシンプルな木製ベンチ
+    private func drawBench(_ bench: TownBench, in ctx: CGContext, alpha: CGFloat) {
+        let w: CGFloat = 17.0
+        let left = bench.x - w * 0.5
+        ctx.saveGState()
+        // 鉄の脚
+        ctx.setStrokeColor(NSColor(calibratedWhite: 0.18, alpha: alpha * 0.92).cgColor)
+        ctx.setLineWidth(1.2)
+        ctx.beginPath()
+        ctx.move(to: CGPoint(x: left + 2.2, y: 0))
+        ctx.addLine(to: CGPoint(x: left + 2.2, y: 6.4))
+        ctx.move(to: CGPoint(x: left + w - 2.2, y: 0))
+        ctx.addLine(to: CGPoint(x: left + w - 2.2, y: 6.4))
+        ctx.strokePath()
+        // 木製の座面＆背もたれ
+        ctx.setFillColor(NSColor(calibratedRed: 0.46, green: 0.32, blue: 0.20, alpha: alpha * 0.94).cgColor)
+        ctx.fill(CGRect(x: left, y: 3.4, width: w, height: 1.3))
+        ctx.fill(CGRect(x: left + 0.4, y: 5.5, width: w - 0.8, height: 1.3))
+        ctx.restoreGState()
+    }
+
+    /// 朝のゴミ出しスポット（白いゴミ袋＋青いカラスよけネット）
+    private func drawTrashSpot(_ trash: TownTrashSpot, in ctx: CGContext, alpha: CGFloat) {
+        let cx = trash.x
+        ctx.saveGState()
+        // 半透明の白いゴミ袋（3つ）
+        ctx.setFillColor(NSColor(calibratedRed: 0.94, green: 0.96, blue: 0.98, alpha: 0.88 * alpha).cgColor)
+        ctx.fillEllipse(in: CGRect(x: cx - 5.2, y: 0.2, width: 4.8, height: 4.4))
+        ctx.fillEllipse(in: CGRect(x: cx - 1.8, y: 0.2, width: 5.0, height: 5.2))
+        ctx.fillEllipse(in: CGRect(x: cx + 1.6, y: 0.2, width: 4.4, height: 4.0))
+
+        // 上からかけた青いカラスよけネット
+        let netPath = CGMutablePath()
+        netPath.move(to: CGPoint(x: cx - 6.0, y: 0.4))
+        netPath.addQuadCurve(to: CGPoint(x: cx + 6.4, y: 0.4), control: CGPoint(x: cx + 0.2, y: 7.4))
+        netPath.closeSubpath()
+        ctx.addPath(netPath)
+        ctx.setFillColor(NSColor(calibratedRed: 0.16, green: 0.48, blue: 0.88, alpha: 0.34 * alpha).cgColor)
+        ctx.fillPath()
+        ctx.addPath(netPath)
+        ctx.setStrokeColor(NSColor(calibratedRed: 0.24, green: 0.62, blue: 0.98, alpha: 0.72 * alpha).cgColor)
+        ctx.setLineWidth(0.7)
+        ctx.strokePath()
+        ctx.restoreGState()
+    }
+
+    // MARK: - レア事件イベント（尾行者 & 深夜の追跡劇）
 
     /// 帽子を目深にかぶった怪しい尾行者（振り返られると反対を向いて知らんぷり）
     private func drawStalker(_ s: TownStalkerEvent, groundY: CGFloat, in ctx: CGContext, alpha: CGFloat, daylightRim: CGFloat) {
@@ -4212,7 +4551,7 @@ extension MiniTownEngine {
         ctx.setLineCap(.round)
         ctx.setLineJoin(.round)
 
-        // 1. 逃げる怪盗（大きな白い風呂敷包みを背負って猛ダッシュ！）
+        // 1. 逃げる人物（リアル寄りの黒パーカー＋手提げボストンバッグでダッシュ）
         do {
             let tx = c.thiefX
             let ty = thiefGroundY
@@ -4233,25 +4572,25 @@ extension MiniTownEngine {
             ctx.addLine(to: CGPoint(x: tx + run, y: ty + 0.8))
             ctx.strokePath()
 
-            // 背中の大きな白い風呂敷包み！
-            let bagCenter = CGPoint(x: tx - dir * 3.8, y: shoulderY + 0.6)
-            let bagRect = CGRect(x: bagCenter.x - 4.2, y: bagCenter.y - 3.6, width: 8.4, height: 7.2)
-            ctx.setFillColor(NSColor(calibratedRed: 0.95, green: 0.95, blue: 0.92, alpha: alpha * 0.95).cgColor)
-            ctx.fillEllipse(in: bagRect)
-            ctx.setStrokeColor(NSColor(calibratedWhite: 0.45, alpha: alpha * 0.55).cgColor)
-            ctx.setLineWidth(0.6)
-            ctx.strokeEllipse(in: bagRect)
-
-            // 怪盗の体＆頭
-            ctx.setStrokeColor(NSColor(calibratedRed: 0.16, green: 0.18, blue: 0.24, alpha: alpha * 0.98).cgColor)
-            ctx.setLineWidth(3.6)
+            // 黒パーカーの体＆フード
+            ctx.setStrokeColor(NSColor(calibratedRed: 0.15, green: 0.17, blue: 0.23, alpha: alpha * 0.98).cgColor)
+            ctx.setLineWidth(3.8)
             ctx.beginPath()
             ctx.move(to: CGPoint(x: tx, y: hipY))
             ctx.addLine(to: CGPoint(x: tx + lean, y: shoulderY))
             ctx.strokePath()
 
-            let hr: CGFloat = 2.3
-            ctx.setFillColor(NSColor(calibratedRed: 0.18, green: 0.20, blue: 0.26, alpha: alpha * 0.98).cgColor)
+            // 手に抱えたダークボストンバッグ
+            let bagRect = CGRect(x: tx - dir * 3.2 - 2.6, y: hipY - 1.2, width: 5.2, height: 3.4)
+            ctx.setFillColor(NSColor(calibratedRed: 0.24, green: 0.20, blue: 0.22, alpha: alpha * 0.96).cgColor)
+            ctx.addPath(CGPath(roundedRect: bagRect, cornerWidth: 1.0, cornerHeight: 1.0, transform: nil))
+            ctx.fillPath()
+            ctx.setStrokeColor(NSColor(calibratedWhite: 0.72, alpha: alpha * 0.38).cgColor)
+            ctx.setLineWidth(0.55)
+            ctx.stroke(bagRect)
+
+            let hr: CGFloat = 2.45
+            ctx.setFillColor(NSColor(calibratedRed: 0.16, green: 0.18, blue: 0.25, alpha: alpha * 0.98).cgColor)
             ctx.fillEllipse(in: CGRect(x: tx + lean - hr, y: headY - hr, width: hr * 2, height: hr * 2))
             ctx.setStrokeColor(rimColor)
             ctx.setLineWidth(0.65)

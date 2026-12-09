@@ -22,6 +22,9 @@ final class MiniTownEngine {
     private(set) var distantLandmarks: [DistantLandmark] = []
     private(set) var trafficLights: [TownTrafficLight] = []
     private(set) var ramenStalls: [TownRamenStall] = []
+    private(set) var vendingMachines: [TownVendingMachine] = []
+    private(set) var benches: [TownBench] = []
+    private(set) var trashSpots: [TownTrashSpot] = []
     private(set) var currentTheme: TownTheme = .residential
     private(set) var stalker = TownStalkerEvent()
     private(set) var chase = TownChaseEvent()
@@ -323,6 +326,9 @@ final class MiniTownEngine {
             p.phoneCooldown = max(0, p.phoneCooldown - dt)
             p.flirtCooldown = max(0, p.flirtCooldown - dt)
             p.hailCooldown = max(0, p.hailCooldown - dt)
+            p.vendingCooldown = max(0, p.vendingCooldown - dt)
+            p.benchCooldown = max(0, p.benchCooldown - dt)
+            p.dogSniffCooldown = max(0, p.dogSniffCooldown - dt)
             if p.stargazeTimer > 0 { p.stargazeTimer = max(0, p.stargazeTimer - dt) }
             if p.phoneTimer > 0 {
                 p.phoneTimer = max(0, p.phoneTimer - dt)
@@ -397,6 +403,11 @@ final class MiniTownEngine {
                                 break
                             case .cafe, .bookstore, .laundromat:
                                 p.bagTimer = CGFloat.random(in: 24...42)
+                                p.bagIsWhiteKonbini = false
+                            case .convenience:
+                                // コンビニ帰りは白いレジ袋を提げて出てくる
+                                p.bagTimer = CGFloat.random(in: 22...36)
+                                p.bagIsWhiteKonbini = true
                             }
                         }
                     }
@@ -466,11 +477,34 @@ final class MiniTownEngine {
             } else if p.isShelteringRain {
                 // 雨宿り中（オーニングや電停の屋根の下で雨を見上げる）
                 p.standing = true
+            } else if let vIdx = p.vendingIndex, vendingMachines.indices.contains(vIdx) {
+                // 自販機の前で立ち止まって飲み物を選び、ボタンを押して取り出す
+                p.standing = true
+                p.vendingTimer -= dt
+                if p.vendingTimer <= 0 || wantsUmbrella {
+                    p.vendingIndex = nil
+                    p.vendingCooldown = CGFloat.random(in: 35...58)
+                }
+            } else if let bIdx = p.benchIndex, benches.indices.contains(bIdx) {
+                // ベンチに腰掛けて一休み（スマホを見ることも）
+                p.standing = true
+                p.isSitting = true
+                p.benchTimer -= dt
+                if p.benchTimer <= 0 || wantsUmbrella || isSnowing {
+                    p.benchIndex = nil
+                    p.isSitting = false
+                    p.benchCooldown = CGFloat.random(in: 40...68)
+                }
+            } else if p.hasDog && p.dogSniffTimer > 0 {
+                // 犬が電柱や木でクンクンしている間、飼い主も立ち止まって待つ
+                p.standing = true
+                p.dogSniffTimer = max(0, p.dogSniffTimer - dt)
             } else if p.isRiding {
                 p.standing = true
             } else if p.isBoarding {
                 if !tram.isDwelling {
                     p.isBoarding = false
+                    p.isSprintingForTram = false
                     p.stopIndex = nil
                     p.fade = 1
                 } else if p.boardDelay > 0 {
@@ -478,14 +512,16 @@ final class MiniTownEngine {
                     p.standing = true
                 } else if abs(p.boardTargetX - p.x) > 1.5 {
                     p.direction = p.boardTargetX > p.x ? 1 : -1
-                    p.x += p.direction * 22 * dt
-                    p.walkPhase += dt * 6.2
+                    let boardSpd: CGFloat = p.isSprintingForTram ? 52.0 : 22.0
+                    p.x += p.direction * boardSpd * dt
+                    p.walkPhase += dt * (p.isSprintingForTram ? 13.0 : 6.2)
                 } else {
                     // ドア付近でフェードアウトして乗車
                     p.standing = true
-                    p.fade = max(0, p.fade - dt * 2.2)
+                    p.fade = max(0, p.fade - dt * 2.4)
                     if p.fade <= 0 {
                         p.isBoarding = false
+                        p.isSprintingForTram = false
                         p.isRiding = true
                         p.stopIndex = nil
                     }
@@ -693,7 +729,7 @@ final class MiniTownEngine {
                         if let dest = p.coupleDestination {
                             guard b.shopKind == dest else { return false }
                             switch dest {
-                            case .hotel: return true
+                            case .hotel, .convenience: return true
                             case .izakaya: return profile.izakayaOpen
                             case .cafe: return profile.cafeOpen
                             case .bookstore, .laundromat: return false
@@ -741,6 +777,7 @@ final class MiniTownEngine {
                                   switch b.shopKind {
                                   case .izakaya: return profile.izakayaOpen
                                   case .laundromat: return p.groupSize == 1
+                                  case .convenience: return true // 24時間営業コンビニ
                                   case .cafe: return profile.cafeOpen
                                   case .bookstore: return p.groupSize == 1 && profile.cafeOpen
                                   case .hotel: return false
@@ -817,6 +854,63 @@ final class MiniTownEngine {
                         && CGFloat.random(in: 0...1) < dt * 0.55 {
                         p.isHailingTaxi = true
                         p.hailTimer = 14.0
+                        p.standing = true
+                        people[i] = p
+                        continue
+                    }
+
+                    // 発車直前の路面電車への駆け込みダッシュ！
+                    if tram.active && tram.isDwelling && tram.dwellTimer < 3.4 && tram.dwellTimer > 0.7
+                        && p.groupSize == 1 && !p.isCouple && !p.hasDog && p.stopIndex == nil
+                        && abs(p.x - tram.x) > 32 && abs(p.x - tram.x) < 115
+                        && people.filter({ $0.isSprintingForTram }).count < 1
+                        && CGFloat.random(in: 0...1) < dt * 0.85 {
+                        p.isSprintingForTram = true
+                        p.isBoarding = true
+                        p.boardDelay = 0
+                        p.boardTargetX = tram.x + (p.x < tram.x ? -14 : 14)
+                        people[i] = p
+                        continue
+                    }
+
+                    // 犬が街灯や木の根元でクンクン立ち止まる
+                    if p.hasDog && !wantsUmbrella && p.dogSniffCooldown <= 0
+                        && (lamps.contains(where: { abs($0.x - p.dogX) < 5.0 }) || trees.contains(where: { abs($0.x - p.dogX) < 6.0 }))
+                        && CGFloat.random(in: 0...1) < dt * 0.65 {
+                        p.dogSniffTimer = CGFloat.random(in: 2.6...4.2)
+                        p.dogSniffCooldown = CGFloat.random(in: 24...42)
+                        p.standing = true
+                        people[i] = p
+                        continue
+                    }
+
+                    // 街角の自販機で缶を買う（同時に1人まで）
+                    if p.groupSize == 1 && !p.isCouple && !p.hasDog && !wantsUmbrella && p.vendingCooldown <= 0 && p.phoneTimer <= 0,
+                       let vIdx = vendingMachines.indices.first(where: { abs(vendingMachines[$0].x - p.x) < 5.5 }),
+                       !people.contains(where: { $0.vendingIndex == vIdx }),
+                       CGFloat.random(in: 0...1) < dt * 0.65 {
+                        p.vendingIndex = vIdx
+                        p.vendingTimer = CGFloat.random(in: 3.4...4.8)
+                        p.x = vendingMachines[vIdx].x + (p.x < vendingMachines[vIdx].x ? -3.0 : 3.0)
+                        p.direction = vendingMachines[vIdx].x >= p.x ? 1 : -1
+                        p.standing = true
+                        people[i] = p
+                        continue
+                    }
+
+                    // 街角の木製ベンチで一休み（晴れ/曇りのとき、1ベンチ最大2人、夜は座ってスマホも）
+                    if p.groupSize == 1 && !p.isCouple && !p.hasDog && !wantsUmbrella && !isSnowing && p.benchCooldown <= 0,
+                       let bIdx = benches.indices.first(where: { abs(benches[$0].x - p.x) < 6.0 }),
+                       people.filter({ $0.benchIndex == bIdx }).count < 2,
+                       CGFloat.random(in: 0...1) < dt * (p.tipsyTimer > 0 ? 1.2 : 0.45) {
+                        let seated = people.filter { $0.benchIndex == bIdx }.count
+                        p.benchIndex = bIdx
+                        p.benchTimer = CGFloat.random(in: 7.5...14.0)
+                        p.x = benches[bIdx].x + (seated == 0 ? -4.2 : 4.2)
+                        p.isSitting = true
+                        if CGFloat.random(in: 0...1) < 0.55 {
+                            p.phoneTimer = p.benchTimer
+                        }
                         p.standing = true
                         people[i] = p
                         continue
@@ -986,6 +1080,16 @@ final class MiniTownEngine {
             }
         }
 
+        // 朝のゴミ出しスポット（5:30〜8:55 に出現、9:00以降は回収されて消える）
+        let isTrashMorning = (displayH >= 5.5 && displayH < 8.95)
+        for i in 0..<trashSpots.count {
+            if isTrashMorning {
+                trashSpots[i].amount = min(1, trashSpots[i].amount + dt * 0.5)
+            } else {
+                trashSpots[i].amount = max(0, trashSpots[i].amount - dt * 0.6)
+            }
+        }
+
         // 深夜のラーメン屋台（ネオン街の夜〜深夜にふわっと現れ、湯気が立ち昇る）
         let ramenActive = (currentTheme == .neon && (resolvedTime == .night || resolvedTime == .lateNight))
         for i in 0..<ramenStalls.count {
@@ -1142,7 +1246,7 @@ final class MiniTownEngine {
             }
         }
 
-        // 4.5. Update cyclists (active in morning/day/evening, quiet at late night)
+        // 4.5. Update cyclists & food delivery riders (配達員はネオン街の夕方〜夜も走る！)
         let cyclistSpeedMult: CGFloat = {
             switch settings.weather {
             case .rain, .thunderstorm: return 1.18
@@ -1151,7 +1255,9 @@ final class MiniTownEngine {
             default: return 1.0
             }
         }() * profile.walkSpeedMult
+        let deliveryAllowed = (resolvedTime == .day || resolvedTime == .evening || resolvedTime == .night)
         for i in 0..<cyclists.count {
+            let canSpawn = cyclists[i].isDelivery ? deliveryAllowed : profile.cyclistsEnabled
             if cyclists[i].active {
                 let speed = cyclists[i].baseSpeed * cyclistSpeedMult
                 cyclists[i].x += cyclists[i].direction * speed * dt
@@ -1160,15 +1266,15 @@ final class MiniTownEngine {
                 if (cyclists[i].direction > 0 && cyclists[i].x > size.width + 40)
                     || (cyclists[i].direction < 0 && cyclists[i].x < -40) {
                     cyclists[i].active = false
-                    cyclists[i].cooldown = CGFloat.random(in: profile.cyclistCooldownRange)
+                    cyclists[i].cooldown = CGFloat.random(in: cyclists[i].isDelivery ? 10.0...22.0 : profile.cyclistCooldownRange)
                 }
-            } else if profile.cyclistsEnabled {
+            } else if canSpawn {
                 cyclists[i].cooldown -= dt
                 if cyclists[i].cooldown <= 0 {
                     cyclists[i].active = true
                     cyclists[i].direction = Bool.random() ? 1 : -1
                     cyclists[i].x = cyclists[i].direction > 0 ? -32 : size.width + 32
-                    cyclists[i].baseSpeed = CGFloat.random(in: 42...56)
+                    cyclists[i].baseSpeed = CGFloat.random(in: cyclists[i].isDelivery ? 48...60 : 42...56)
                 }
             }
         }
@@ -1364,7 +1470,8 @@ final class MiniTownEngine {
 
     private func isChatReady(_ p: TownPerson) -> Bool {
         p.groupSize == 1 && !p.isCouple && !p.isOffDuty && !p.isMergedIntoCouple
-            && p.flirtTargetID == nil
+            && p.flirtTargetID == nil && p.vendingIndex == nil && p.benchIndex == nil
+            && !p.isHailingTaxi && !p.isBoardingTaxi && !p.isShelteringRain && p.stargazeTimer <= 0
             && p.chatPartnerID == nil && p.chatCooldown <= 0
             && !p.isShoveling && p.buildingSnowmanID == nil && p.pauseTimer <= 0
             && p.shelteredAmount < 0.05 && p.stopIndex == nil
@@ -1375,7 +1482,8 @@ final class MiniTownEngine {
 
     private func isFlirtReady(_ p: TownPerson) -> Bool {
         p.groupSize == 1 && !p.isCouple && !p.isOffDuty && !p.isMergedIntoCouple && !p.hasDog
-            && p.flirtTargetID == nil && p.flirtCooldown <= 0
+            && p.flirtTargetID == nil && p.flirtCooldown <= 0 && p.vendingIndex == nil && p.benchIndex == nil
+            && !p.isHailingTaxi && !p.isBoardingTaxi && !p.isShelteringRain && p.stargazeTimer <= 0
             && p.chatPartnerID == nil && p.stopIndex == nil
             && !p.isRiding && !p.isBoarding && !p.isAlighting
             && !p.isInShop && !p.isEnteringShop && !p.isExitingShop
@@ -1959,6 +2067,9 @@ final class MiniTownEngine {
         distantLandmarks.removeAll()
         trafficLights.removeAll()
         ramenStalls.removeAll()
+        vendingMachines.removeAll()
+        benches.removeAll()
+        trashSpots.removeAll()
         tram = TownTram(x: -120, direction: 1, speed: 52, length: 68, height: 18, active: false, cooldown: 5.0)
         let isNeon = (currentTheme == .neon)
 
@@ -2064,15 +2175,17 @@ final class MiniTownEngine {
         }.shuffled()
         let baseShopOrder: [(ShopKind, CGFloat)] = isNeon
             ? [
-                (.hotel, 0.90),    // ピンクネオンのホテル
-                (.hotel, 0.78),    // パープルネオンのホテル
-                (.izakaya, 0.62)   // 夜更けの酒場
+                (.hotel, 0.90),        // ピンクネオンのホテル
+                (.hotel, 0.78),        // パープルネオンのホテル
+                (.convenience, 0.36),  // 24時間営業コンビニ
+                (.izakaya, 0.62)       // 夜更けの酒場
             ]
             : [
-                (.cafe, 0.02),       // レンガ赤オーニングのカフェ
-                (.bookstore, 0.38),  // 深緑オーニングの本屋さん
-                (.izakaya, 0.62),    // 紺色の暖簾＆赤ちょうちんの居酒屋
-                (.laundromat, 0.56)  // 24時間営業の青いコインランドリー
+                (.cafe, 0.02),         // レンガ赤オーニングのカフェ
+                (.convenience, 0.36),  // 24時間営業コンビニ
+                (.bookstore, 0.38),    // 深緑オーニングの本屋さん
+                (.izakaya, 0.62),      // 紺色の暖簾＆赤ちょうちんの居酒屋
+                (.laundromat, 0.56)    // 24時間営業の青いコインランドリー
             ]
         let shopOrder: [(ShopKind, CGFloat)] = Array(repeating: baseShopOrder, count: screenUnits).flatMap { $0 }
         var placedShopXs: [CGFloat] = []
@@ -2259,6 +2372,68 @@ final class MiniTownEngine {
             }
         }
 
+        // 街角の光る自動販売機（各スペースに1〜2台、ドア・電停・信号・屋台・街灯と重ならない位置に配置）
+        let vmCount = max(1, min(6, screenUnits + (width > 900 ? 1 : 0)))
+        let vmSpan = width / CGFloat(vmCount)
+        let vmHues: [CGFloat] = [0.58, 0.02, 0.36] // 青系・赤系・緑系自販機
+        for idx in 0..<vmCount {
+            var vx = CGFloat(idx) * vmSpan + vmSpan * 0.24
+            for _ in 0..<9 {
+                var nudged = false
+                for b in buildings where (b.hasShop && abs((b.x + b.width * 0.5) - vx) < b.width * 0.5 + 12)
+                    || (b.isFamilyHouse && abs((b.x + b.width * 0.5) - vx) < b.width * 0.5 + 12) { vx += 30; nudged = true }
+                for stop in stops where abs(stop.x - vx) < 34 { vx += 36; nudged = true }
+                for sig in trafficLights where abs(sig.x - vx) < 24 { vx += 28; nudged = true }
+                for l in lamps where abs(l.x - vx) < 18 { vx += 22; nudged = true }
+                for t in trees where abs(t.x - vx) < 18 { vx += 22; nudged = true }
+                for st in ramenStalls where abs(st.x - vx) < 30 { vx += 34; nudged = true }
+                if abs(streetClockX - vx) < 26 { vx += 30; nudged = true }
+                if !nudged { break }
+            }
+            vx = max(58, min(width - 58, vx))
+            vendingMachines.append(TownVendingMachine(x: vx, accentHue: vmHues[idx % vmHues.count]))
+        }
+
+        // 街角の木製ベンチ（各スペースに1台）
+        let benchCount = max(1, min(4, screenUnits))
+        let benchSpan = width / CGFloat(benchCount)
+        for idx in 0..<benchCount {
+            var bx = CGFloat(idx) * benchSpan + benchSpan * 0.78
+            for _ in 0..<9 {
+                var nudged = false
+                for b in buildings where (b.hasShop && abs((b.x + b.width * 0.5) - bx) < b.width * 0.5 + 14)
+                    || (b.isFamilyHouse && abs((b.x + b.width * 0.5) - bx) < b.width * 0.5 + 14) { bx -= 32; nudged = true }
+                for stop in stops where abs(stop.x - bx) < 36 { bx -= 38; nudged = true }
+                for sig in trafficLights where abs(sig.x - bx) < 28 { bx -= 30; nudged = true }
+                for l in lamps where abs(l.x - bx) < 20 { bx -= 24; nudged = true }
+                for st in ramenStalls where abs(st.x - bx) < 34 { bx -= 38; nudged = true }
+                for vm in vendingMachines where abs(vm.x - bx) < 24 { bx -= 28; nudged = true }
+                if abs(streetClockX - bx) < 28 { bx -= 32; nudged = true }
+                if !nudged { break }
+            }
+            bx = max(62, min(width - 62, bx))
+            benches.append(TownBench(x: bx))
+        }
+
+        // 朝のゴミ出しスポット（いつもの街の各スペースに1か所、青いカラスよけネット＋ゴミ袋）
+        if !isNeon {
+            let trashCount = max(1, min(4, screenUnits))
+            let trashSpan = width / CGFloat(trashCount)
+            for idx in 0..<trashCount {
+                var tx = CGFloat(idx) * trashSpan + trashSpan * 0.14
+                for _ in 0..<6 {
+                    var nudged = false
+                    for b in buildings where (b.hasShop || b.isFamilyHouse) && abs((b.x + b.width * 0.5) - tx) < b.width * 0.5 + 12 { tx += 28; nudged = true }
+                    for stop in stops where abs(stop.x - tx) < 30 { tx += 34; nudged = true }
+                    for vm in vendingMachines where abs(vm.x - tx) < 22 { tx += 26; nudged = true }
+                    for bn in benches where abs(bn.x - tx) < 24 { tx += 28; nudged = true }
+                    if !nudged { break }
+                }
+                tx = max(55, min(width - 55, tx))
+                trashSpots.append(TownTrashSpot(x: tx))
+            }
+        }
+
         // 雨の日の水たまり候補（ネオン街ではピンク・シアン・紫のネオン反射が付く）
         let puddleCount = max(2, min(16, (isNeon ? 3 : 2) * screenUnits + 1))
         let puddleNeonHues: [CGFloat] = [0.90, 0.52, 0.78, 0.96]
@@ -2312,9 +2487,22 @@ final class MiniTownEngine {
                 person.baseSpeed = CGFloat.random(in: 17...22)
             } else if idx == flirterIndex {
                 person.canFlirt = true
-            } else if CGFloat.random(in: 0...1) < 0.16 {
-                // 一部の人は傘を持っておらず、雨が降ると最寄りの屋根へ雨宿りに駆け込む
-                person.hasOwnUmbrella = false
+            } else {
+                // リアルな日常属性を割り当て（会社員・学生・キャリーケース・普段着）
+                let archRoll = CGFloat.random(in: 0...1)
+                if archRoll < 0.28 {
+                    person.archetype = .salaryman
+                } else if archRoll < 0.50 {
+                    person.archetype = .student
+                } else if archRoll < 0.62 {
+                    person.archetype = .traveler
+                } else {
+                    person.archetype = .casual
+                }
+                if CGFloat.random(in: 0...1) < 0.16 {
+                    // 一部の人は傘を持っておらず、雨が降ると最寄りの屋根へ雨宿りに駆け込む
+                    person.hasOwnUmbrella = false
+                }
             }
             people.append(person)
         }
@@ -2354,25 +2542,25 @@ final class MiniTownEngine {
             ))
         }
 
-        // Cyclists gliding past on the street (いつもの街のみ)
-        if !isNeon {
-            let cyclistCount = width > 900 ? 2 : 1
-            let bikeHues: [CGFloat] = [0.56, 0.04, 0.38, 0.11]
-            let coatHues: [CGFloat] = [0.13, 0.55, 0.04] // マスタード黄・淡ブルー・赤系レインコート
-            for idx in 0..<cyclistCount {
-                let dir: CGFloat = idx % 2 == 0 ? 1 : -1
-                cyclists.append(TownCyclist(
-                    x: idx == 0 ? CGFloat.random(in: width * 0.15 ... width * 0.85) : (dir > 0 ? -36 : width + 36),
-                    direction: dir,
-                    baseSpeed: CGFloat.random(in: 42...56),
-                    pedalPhase: CGFloat.random(in: 0...(2 * .pi)),
-                    wheelAngle: 0,
-                    frameHue: bikeHues[idx % bikeHues.count],
-                    raincoatHue: coatHues[idx % coatHues.count],
-                    active: idx == 0,
-                    cooldown: idx == 0 ? 0 : CGFloat.random(in: 4.0...10.0)
-                ))
-            }
+        // Cyclists & food delivery riders (フードデリバリー配達員はいつもの街・ネオン街どちらも走る！)
+        let cyclistCount = isNeon ? max(1, min(3, screenUnits)) : max(2, min(5, screenUnits + 1))
+        let bikeHues: [CGFloat] = [0.56, 0.04, 0.38, 0.11]
+        let coatHues: [CGFloat] = [0.13, 0.55, 0.04] // マスタード黄・淡ブルー・赤系レインコート
+        for idx in 0..<cyclistCount {
+            let dir: CGFloat = idx % 2 == 0 ? 1 : -1
+            let isDelivery = isNeon ? true : (idx == 0 || idx == 2)
+            cyclists.append(TownCyclist(
+                x: idx == 0 ? CGFloat.random(in: width * 0.15 ... width * 0.85) : (dir > 0 ? -36 : width + 36),
+                direction: dir,
+                baseSpeed: CGFloat.random(in: isDelivery ? 48...60 : 42...56),
+                pedalPhase: CGFloat.random(in: 0...(2 * .pi)),
+                wheelAngle: 0,
+                frameHue: isDelivery ? 0.35 : bikeHues[idx % bikeHues.count],
+                raincoatHue: coatHues[idx % coatHues.count],
+                isDelivery: isDelivery,
+                active: idx == 0,
+                cooldown: idx == 0 ? 0 : CGFloat.random(in: 5.0...14.0)
+            ))
         }
     }
 
