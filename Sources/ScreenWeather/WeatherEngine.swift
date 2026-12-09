@@ -197,6 +197,7 @@ final class WeatherEngine {
     var townOffsetX: CGFloat = 0
     var managesOwnTownSize: Bool = true
     var globalUmbrellaProvider: (() -> UmbrellaState)?
+    var globalMouseProvider: (() -> CGPoint?)?
     var globalGroundSnowProvider: ((CGFloat) -> CGFloat)?
     var globalScoopSnowHandler: ((CGFloat, CGFloat) -> Void)?
 
@@ -455,10 +456,12 @@ final class WeatherEngine {
         // 7. Update miniature town (only the owner display steps the shared town once per frame)
         if settings.townEnabled && isTownOwner {
             let worldUmbrella = globalUmbrellaProvider?() ?? umbrella
+            let worldMouse = globalMouseProvider?() ?? currentMousePos.map { CGPoint(x: $0.x + townOffsetX, y: $0.y) }
             town.step(
                 dt: dt,
                 settings: settings,
                 umbrella: worldUmbrella,
+                mouseWorldPos: worldMouse,
                 groundSnowHeight: { [weak self] worldX in
                     guard let self else { return 0 }
                     return self.globalGroundSnowProvider?(worldX) ?? self.groundSnowHeight(at: worldX - self.townOffsetX)

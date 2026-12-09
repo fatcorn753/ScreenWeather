@@ -341,6 +341,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 }
                 return UmbrellaState()
             }
+            ownerEngine.globalMouseProvider = { [weak self] in
+                guard let self else { return nil }
+                for win in self.overlayWindows {
+                    if let m = win.canvasView.engine.currentMousePos {
+                        return CGPoint(x: m.x + win.canvasView.engine.townOffsetX, y: m.y)
+                    }
+                }
+                return nil
+            }
             ownerEngine.globalGroundSnowProvider = { [weak self] worldX in
                 guard let self else { return 0 }
                 for win in self.overlayWindows {

@@ -27,9 +27,11 @@ enum ShopKind {
 /// 歩行者のリアルな日常属性
 enum PersonArchetype {
     case casual
-    case salaryman   // スーツ＋革のブリーフケース
-    case student     // リュックサック
-    case traveler    // キャリーケースを引く
+    case salaryman       // スーツ＋革のブリーフケース
+    case student         // リュックサック
+    case traveler        // キャリーケースを引く
+    case parentStroller  // ベビーカーを押してゆっくり歩く親子
+    case elderly         // 杖をついてマイペースに歩くお年寄り
 }
 
 enum NeonSignKind {
@@ -222,6 +224,7 @@ struct TownPerson {
     var dogSniffCooldown: CGFloat = 0
     var isWaitingAtSignal: Bool = false
     var signalStopOffset: CGFloat = CGFloat.random(in: 8...18)
+    var breathCooldown: CGFloat = CGFloat.random(in: 1.2...3.4)
 }
 
 struct TownCyclist {
@@ -232,7 +235,10 @@ struct TownCyclist {
     var wheelAngle: CGFloat
     var frameHue: CGFloat
     var raincoatHue: CGFloat
-    var isDelivery: Bool = false  // 背中に四角いフードデリバリーバッグ
+    var isDelivery: Bool = false       // 背中に四角いフードデリバリーバッグ
+    var isPostalScooter: Bool = false  // 赤い郵便配達カブ（ポストや住宅前で一時停止）
+    var stopTimer: CGFloat = 0
+    var stopCooldown: CGFloat = 0
     var isWaitingAtSignal: Bool = false
     var active: Bool
     var cooldown: CGFloat
@@ -348,6 +354,68 @@ struct TownWireBird {
     var wingPhase: CGFloat = CGFloat.random(in: 0...(2 * .pi))
     var hopPhase: CGFloat = CGFloat.random(in: 0...(2 * .pi))
     var stateTimer: CGFloat = CGFloat.random(in: 6...20)
+}
+
+/// 街の野良猫の状態
+enum CatState {
+    case walking
+    case napping     // ベンチ横や建物の陰で丸まって昼寝
+    case perched     // 自販機やベンチの上で尻尾をゆらゆら
+    case sheltering  // 雨の日に屋根の下で雨宿り
+    case petted      // カーソルをそっと合わせると足を止めて尻尾を振る
+}
+
+/// 街角を気まぐれに歩く野良猫
+struct TownStrayCat {
+    var x: CGFloat
+    var y: CGFloat = 0
+    var direction: CGFloat = 1
+    var walkPhase: CGFloat = 0
+    var tailPhase: CGFloat = CGFloat.random(in: 0...(2 * .pi))
+    var coat: Int = 0                 // 0 = 茶トラ, 1 = ハチワレ黒白, 2 = 三毛
+    var state: CatState = .walking
+    var stateTimer: CGFloat = CGFloat.random(in: 8...18)
+    var perchY: CGFloat = 0
+}
+
+/// 歩道で餌をついばみ、人やカーソルが近づくとパタパタ飛び立つハト
+struct TownPigeon {
+    var x: CGFloat
+    var y: CGFloat = 0
+    var vx: CGFloat = 0
+    var vy: CGFloat = 0
+    var direction: CGFloat = 1
+    var isFlying: Bool = false
+    var peckPhase: CGFloat = CGFloat.random(in: 0...(2 * .pi))
+    var wingPhase: CGFloat = CGFloat.random(in: 0...(2 * .pi))
+    var stateTimer: CGFloat = CGFloat.random(in: 3...8)
+    var landingX: CGFloat = 0
+}
+
+/// 日本の赤い郵便ポスト
+struct TownMailbox {
+    let x: CGFloat
+}
+
+/// たまに現れる小さな道路工事（光るカラーコーン＋赤い誘導棒を振る警備員）
+struct TownRoadworkEvent {
+    var active: Bool = false
+    var x: CGFloat = 0
+    var fade: CGFloat = 0
+    var duration: CGFloat = 0
+    var cooldown: CGFloat = CGFloat.random(in: 35...65)
+    var wavePhase: CGFloat = 0
+}
+
+/// 遠くの高空をゆっくり斜めに横切る飛行機（赤・白の点滅航空灯）
+struct TownAirplane {
+    var active: Bool = false
+    var x: CGFloat = 0
+    var y: CGFloat = 175
+    var vx: CGFloat = 16
+    var vy: CGFloat = 1.4
+    var blinkPhase: CGFloat = 0
+    var cooldown: CGFloat = CGFloat.random(in: 18...40)
 }
 
 struct TownTram {

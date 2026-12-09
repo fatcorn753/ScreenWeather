@@ -28,6 +28,13 @@ final class MiniTownEngine {
     private(set) var railCrossings: [TownRailCrossing] = []
     private(set) var utilityPoles: [TownUtilityPole] = []
     private(set) var wireBirds: [TownWireBird] = []
+    private(set) var strayCats: [TownStrayCat] = []
+    private(set) var pigeons: [TownPigeon] = []
+    private(set) var mailboxes: [TownMailbox] = []
+    private(set) var roadwork = TownRoadworkEvent()
+    private(set) var airplane = TownAirplane()
+    private(set) var rainbowAlpha: CGFloat = 0
+    private var recentRainMemory: CGFloat = 0
     private(set) var currentTheme: TownTheme = .residential
     private(set) var stalker = TownStalkerEvent()
     private(set) var chase = TownChaseEvent()
@@ -204,6 +211,7 @@ final class MiniTownEngine {
         dt: CGFloat,
         settings: WeatherSettingsSnapshot,
         umbrella: UmbrellaState,
+        mouseWorldPos: CGPoint? = nil,
         groundSnowHeight: (CGFloat) -> CGFloat,
         onScoopSnow: (CGFloat, CGFloat) -> Void
     ) {
@@ -958,14 +966,37 @@ final class MiniTownEngine {
                     } else if !settings.weather.isRainy && p.phoneTimer <= 0 && CGFloat.random(in: 0...1) < dt * 0.06 {
                         p.pauseTimer = CGFloat.random(in: 1.5...3.5)
                     } else {
-                        let archMult: CGFloat = (resolvedTime == .morning && (p.archetype == .salaryman || p.archetype == .student))
-                            ? 1.12
-                            : ((resolvedTime == .day && p.archetype == .casual) ? 0.92 : 1.0)
+                        let archMult: CGFloat = {
+                            if p.archetype == .parentStroller { return 0.78 }
+                            if p.archetype == .elderly { return 0.72 }
+                            if resolvedTime == .morning && (p.archetype == .salaryman || p.archetype == .student) { return 1.12 }
+                            if resolvedTime == .day && p.archetype == .casual { return 0.92 }
+                            return 1.0
+                        }()
                         let rushMult: CGFloat = p.startledTimer > 0 ? 1.55 : (p.phoneTimer > 0 ? 0.72 : (p.tipsyTimer > 0 ? 0.78 : 1.0))
                         let speed = p.baseSpeed * weatherSpeedMult * rushMult * archMult
                         p.x += p.direction * speed * dt
                         p.walkPhase += dt * (speed * 0.28)
                     }
+                }
+            }
+
+            // 寒い季節（雪・吹雪）や深夜の澄んだ空気で、口元からふわっと白い息が出る
+            let coldBreathAir = settings.weather.isSnowy || (resolvedTime == .lateNight && !settings.weather.isRainy)
+            if coldBreathAir && !p.isInShop && !p.isRiding && p.fade > 0.85 {
+                p.breathCooldown -= dt
+                if p.breathCooldown <= 0 && smoke.count < 190 {
+                    p.breathCooldown = CGFloat.random(in: 2.6...4.4)
+                    smoke.append(SmokePuff(
+                        x: p.x + p.direction * 3.0,
+                        y: p.height * 0.86,
+                        vy: CGFloat.random(in: 3.6...5.4),
+                        age: 0,
+                        life: 0.85,
+                        radius: 0.75,
+                        peak: 0.30,
+                        seed: CGFloat.random(in: 0...(2 * .pi))
+                    ))
                 }
             }
 
@@ -1130,8 +1161,14 @@ final class MiniTownEngine {
             }
         }
 
-        // 電線のスズメ・カラス
-        updateWireBirds(dt: dt, resolvedTime: resolvedTime, weather: settings.weather)
+        // 電線のスズメ・カラス（カーソルを近づけるとパッと飛び立つ）
+        updateWireBirds(dt: dt, resolvedTime: resolvedTime, weather: settings.weather, mouseWorldPos: mouseWorldPos)
+
+        // 野良猫・歩道のハト・小規模道路工事・高空の飛行機・雨上がりの虹
+        updateStrayCats(dt: dt, weather: settings.weather, mouseWorldPos: mouseWorldPos)
+        updatePigeons(dt: dt, resolvedTime: resolvedTime, weather: settings.weather, mouseWorldPos: mouseWorldPos)
+        updateRoadwork(dt: dt, weather: settings.weather)
+        updateAirplaneAndRainbow(dt: dt, settings: settings, resolvedTime: resolvedTime)
 
         // 朝のゴミ出しスポット（5:30〜9:10 に出現、ゴミ収集車が回収するとその場で消える）
         let isTrashMorning = (resolvedTime == .morning) || (displayH >= 5.5 && displayH < 9.15)
@@ -1284,6 +1321,15 @@ final class MiniTownEngine {
                 }
             }
 
+            // 1.8. 道路工事のカラーコーン付近では少し減速して安全通過
+            if roadwork.active && roadwork.fade > 0.4 {
+                let d = (roadwork.x - cars[i].x) * cars[i].direction
+                if d > -18 && d < 62 {
+                    targetSpeed = min(targetSpeed, cars[i].speed * 0.52)
+                    if d > 8 { shouldBrake = true }
+                }
+            }
+
             // 2. 前方の停車中車両の後ろで自然に減速停車
             for j in 0..<cars.count where j != i && !cars[j].isOffDuty && cars[j].direction == cars[i].direction {
                 let d = (cars[j].x - cars[i].x) * cars[i].direction
@@ -1397,9 +1443,31 @@ final class MiniTownEngine {
             }
         }() * profile.walkSpeedMult
         let deliveryAllowed = (resolvedTime == .day || resolvedTime == .evening || resolvedTime == .night)
+        let postalAllowed = (currentTheme != .neon) && (resolvedTime == .morning || resolvedTime == .day)
         for i in 0..<cyclists.count {
-            let canSpawn = cyclists[i].isDelivery ? deliveryAllowed : profile.cyclistsEnabled
+            let canSpawn: Bool = {
+                if cyclists[i].isPostalScooter { return postalAllowed }
+                if cyclists[i].isDelivery { return deliveryAllowed }
+                return profile.cyclistsEnabled
+            }()
             if cyclists[i].active {
+                cyclists[i].stopCooldown = max(0, cyclists[i].stopCooldown - dt)
+                if cyclists[i].stopTimer > 0 {
+                    cyclists[i].stopTimer -= dt
+                    cyclists[i].isWaitingAtSignal = true
+                    continue
+                }
+                // 赤い郵便カブは郵便ポストや住宅の前で一時停止して集配！
+                if cyclists[i].isPostalScooter && cyclists[i].stopCooldown <= 0 {
+                    let nearPost = mailboxes.contains(where: { abs($0.x - cyclists[i].x) < 6.0 })
+                        || buildings.contains(where: { ($0.isFamilyHouse || $0.isApartmentHouse) && abs(($0.x + $0.width * 0.5) - cyclists[i].x) < 7.0 })
+                    if nearPost {
+                        cyclists[i].stopTimer = CGFloat.random(in: 2.2...3.4)
+                        cyclists[i].stopCooldown = CGFloat.random(in: 14.0...24.0)
+                        cyclists[i].isWaitingAtSignal = true
+                        continue
+                    }
+                }
                 var stopped = false
                 for light in trafficLights where light.phase == .red || light.phase == .yellow {
                     let d = (light.x - cyclists[i].x) * cyclists[i].direction
@@ -1422,7 +1490,7 @@ final class MiniTownEngine {
                     || (cyclists[i].direction < 0 && cyclists[i].x < -40) {
                     cyclists[i].active = false
                     cyclists[i].isWaitingAtSignal = false
-                    cyclists[i].cooldown = CGFloat.random(in: cyclists[i].isDelivery ? 10.0...22.0 : profile.cyclistCooldownRange)
+                    cyclists[i].cooldown = CGFloat.random(in: cyclists[i].isPostalScooter ? 14.0...28.0 : (cyclists[i].isDelivery ? 10.0...22.0 : profile.cyclistCooldownRange))
                 }
             } else if canSpawn {
                 cyclists[i].cooldown -= dt
@@ -1430,7 +1498,7 @@ final class MiniTownEngine {
                     cyclists[i].active = true
                     cyclists[i].direction = Bool.random() ? 1 : -1
                     cyclists[i].x = cyclists[i].direction > 0 ? -32 : size.width + 32
-                    cyclists[i].baseSpeed = CGFloat.random(in: cyclists[i].isDelivery ? 48...60 : 42...56)
+                    cyclists[i].baseSpeed = CGFloat.random(in: cyclists[i].isPostalScooter ? 58...68 : (cyclists[i].isDelivery ? 48...60 : 42...56))
                 }
             }
         }
@@ -1638,7 +1706,7 @@ final class MiniTownEngine {
         return CGPoint(x: x, y: y)
     }
 
-    private func updateWireBirds(dt: CGFloat, resolvedTime: TownTimeMode, weather: WeatherType) {
+    private func updateWireBirds(dt: CGFloat, resolvedTime: TownTimeMode, weather: WeatherType, mouseWorldPos: CGPoint?) {
         guard utilityPoles.count >= 2 else { return }
         let badWeather = (weather == .thunderstorm || weather == .blizzard)
         for i in 0..<wireBirds.count {
@@ -1648,11 +1716,7 @@ final class MiniTownEngine {
 
             let activeNow: Bool = {
                 if badWeather { return false }
-                if b.isCrow {
-                    return resolvedTime == .morning || resolvedTime == .evening || resolvedTime == .day
-                } else {
-                    return resolvedTime == .morning || resolvedTime == .day || resolvedTime == .evening
-                }
+                return resolvedTime == .morning || resolvedTime == .day || resolvedTime == .evening
             }()
 
             if b.isFlying {
@@ -1676,7 +1740,7 @@ final class MiniTownEngine {
                         b.stateTimer = CGFloat.random(in: 9.0...24.0)
                         b.facing = Bool.random() ? 1 : -1
                     }
-                } else if b.stateTimer <= 0 {
+                } else if b.stateTimer <= 0 && activeNow {
                     // 飛び去ったあとに別の電線スパンへ舞い戻る準備
                     b.spanIndex = Int.random(in: 0..<spanCount)
                     b.wireT = CGFloat.random(in: 0.16...0.84)
@@ -1693,11 +1757,20 @@ final class MiniTownEngine {
                 b.y = pt.y
                 b.hopPhase += dt * 2.6
                 b.stateTimer -= dt
-                if !activeNow || b.stateTimer <= 0 {
+                // マウスカーソルを電線の鳥に近づけるとパッと飛び立つ！
+                let cursorSpooked: Bool = {
+                    guard let m = mouseWorldPos else { return false }
+                    return hypot(m.x - b.x, m.y - b.y) < 28.0
+                }()
+                if !activeNow || b.stateTimer <= 0 || cursorSpooked {
                     b.isFlying = true
-                    b.facing = Bool.random() ? 1 : -1
-                    b.vx = b.facing * CGFloat.random(in: 32...54)
-                    b.vy = CGFloat.random(in: 16...30)
+                    if let m = mouseWorldPos, cursorSpooked {
+                        b.facing = (b.x >= m.x) ? 1 : -1
+                    } else {
+                        b.facing = Bool.random() ? 1 : -1
+                    }
+                    b.vx = b.facing * CGFloat.random(in: 36...58)
+                    b.vy = CGFloat.random(in: 20...34)
                     b.stateTimer = CGFloat.random(in: 4.5...9.0)
                     if spanCount > 1 {
                         b.spanIndex = Int.random(in: 0..<spanCount)
@@ -1706,6 +1779,228 @@ final class MiniTownEngine {
                 }
             }
             wireBirds[i] = b
+        }
+    }
+
+    private func updateStrayCats(dt: CGFloat, weather: WeatherType, mouseWorldPos: CGPoint?) {
+        let isRainy = weather.isRainy || weather == .blizzard
+        for i in 0..<strayCats.count {
+            var c = strayCats[i]
+            c.tailPhase += dt * (c.state == .petted ? 5.2 : 2.4)
+            c.stateTimer -= dt
+
+            // カーソルをそっと近づけると足を止めて尻尾を振る（雨天や高所は除く）
+            let cursorNear: Bool = {
+                guard !isRainy, let m = mouseWorldPos else { return false }
+                return abs(m.x - c.x) < 22 && m.y < 32
+            }()
+            if cursorNear && c.state != .perched {
+                c.state = .petted
+                c.y += (0 - c.y) * min(1, dt * 8)
+                strayCats[i] = c
+                continue
+            } else if c.state == .petted && !cursorNear {
+                c.state = .walking
+                c.stateTimer = CGFloat.random(in: 6...14)
+            }
+
+            if isRainy {
+                // 雨の日は最寄りのお店のオーニング下へ小走りで雨宿り
+                if let shelterX = buildings.filter({ $0.hasShop }).map({ $0.x + $0.width * 0.5 }).min(by: { abs($0 - c.x) < abs($1 - c.x) }) {
+                    let dx = shelterX - c.x
+                    if abs(dx) > 4.0 {
+                        c.state = .walking
+                        c.direction = dx > 0 ? 1 : -1
+                        c.x += c.direction * 22.0 * dt
+                        c.walkPhase += dt * 7.0
+                        c.y += (0 - c.y) * min(1, dt * 8)
+                    } else {
+                        c.state = .sheltering
+                        c.y += (0 - c.y) * min(1, dt * 8)
+                    }
+                }
+                strayCats[i] = c
+                continue
+            } else if c.state == .sheltering {
+                c.state = .walking
+                c.stateTimer = CGFloat.random(in: 6...12)
+            }
+
+            switch c.state {
+            case .walking:
+                c.x += c.direction * 13.5 * dt
+                c.walkPhase += dt * 4.8
+                c.y += (0 - c.y) * min(1, dt * 8)
+                if c.x < 30 { c.direction = 1 } else if c.x > size.width - 30 { c.direction = -1 }
+                // ベンチや自販機のそばでピョンと上に飛び乗る／横で丸まって昼寝する
+                if c.stateTimer <= 0 {
+                    if let vm = vendingMachines.first(where: { abs($0.x - c.x) < 12 }) {
+                        c.state = .perched
+                        c.x = vm.x
+                        c.perchY = 14.4
+                        c.stateTimer = CGFloat.random(in: 9...18)
+                    } else if let bn = benches.first(where: { abs($0.x - c.x) < 12 }) {
+                        c.state = .perched
+                        c.x = bn.x + CGFloat.random(in: -3...3)
+                        c.perchY = 4.6
+                        c.stateTimer = CGFloat.random(in: 9...18)
+                    } else {
+                        c.state = .napping
+                        c.stateTimer = CGFloat.random(in: 10...20)
+                    }
+                }
+            case .perched:
+                c.y += (c.perchY - c.y) * min(1, dt * 7.5)
+                if c.stateTimer <= 0 {
+                    c.state = .walking
+                    c.direction = Bool.random() ? 1 : -1
+                    c.stateTimer = CGFloat.random(in: 8...18)
+                }
+            case .napping:
+                c.y += (0 - c.y) * min(1, dt * 8)
+                if c.stateTimer <= 0 {
+                    c.state = .walking
+                    c.direction = Bool.random() ? 1 : -1
+                    c.stateTimer = CGFloat.random(in: 8...18)
+                }
+            case .sheltering, .petted:
+                break
+            }
+            strayCats[i] = c
+        }
+    }
+
+    private func updatePigeons(dt: CGFloat, resolvedTime: TownTimeMode, weather: WeatherType, mouseWorldPos: CGPoint?) {
+        let activeDay = (currentTheme != .neon) && !weather.isRainy && !weather.isSnowy
+            && (resolvedTime == .morning || resolvedTime == .day)
+        guard activeDay else { return }
+
+        for i in 0..<pigeons.count {
+            var pg = pigeons[i]
+            if pg.isFlying {
+                pg.wingPhase += dt * 22.0
+                pg.x += pg.vx * dt
+                pg.y += pg.vy * dt
+                pg.vy -= 56.0 * dt
+                if pg.y <= 0 {
+                    pg.y = 0
+                    pg.vx = 0
+                    pg.vy = 0
+                    pg.isFlying = false
+                    pg.stateTimer = CGFloat.random(in: 3.5...9.0)
+                }
+            } else {
+                pg.peckPhase += dt * 4.5
+                pg.stateTimer -= dt
+                if pg.stateTimer <= 0 {
+                    pg.direction = Bool.random() ? 1 : -1
+                    pg.stateTimer = CGFloat.random(in: 2.5...7.0)
+                }
+                // ゆっくり首を振りながら数ピクセル歩く
+                if sin(pg.peckPhase * 0.45) > 0.3 {
+                    pg.x = max(35, min(size.width - 35, pg.x + pg.direction * 7.5 * dt))
+                }
+                // 人・車・自転車・カーソルが近づくとパタパタっと軽く飛んで避ける
+                var spookX: CGFloat? = nil
+                if let m = mouseWorldPos, abs(m.x - pg.x) < 24 && m.y < 32 {
+                    spookX = m.x
+                } else if let p = people.first(where: { !$0.isOffDuty && !$0.isInShop && !$0.isRiding && abs($0.x - pg.x) < 15 }) {
+                    spookX = p.x
+                } else if let car = cars.first(where: { !$0.isOffDuty && abs($0.x - pg.x) < 24 }) {
+                    spookX = car.x
+                }
+                if let sx = spookX {
+                    let awayDir: CGFloat = (pg.x >= sx) ? 1 : -1
+                    pg.direction = awayDir
+                    pg.isFlying = true
+                    pg.vx = awayDir * CGFloat.random(in: 36...54)
+                    pg.vy = CGFloat.random(in: 24...34)
+                }
+            }
+            pigeons[i] = pg
+        }
+    }
+
+    private func updateRoadwork(dt: CGFloat, weather: WeatherType) {
+        if weather == .thunderstorm || weather == .blizzard {
+            roadwork.fade = max(0, roadwork.fade - dt * 0.8)
+            if roadwork.fade <= 0.01 { roadwork.active = false }
+            return
+        }
+        if roadwork.active {
+            roadwork.wavePhase += dt * 2.8
+            roadwork.duration -= dt
+            if roadwork.duration > 3.0 {
+                roadwork.fade = min(1, roadwork.fade + dt * 0.5)
+            } else {
+                roadwork.fade = max(0, roadwork.fade - dt * 0.4)
+                if roadwork.duration <= 0 {
+                    roadwork.active = false
+                    roadwork.cooldown = CGFloat.random(in: 65...115)
+                }
+            }
+        } else {
+            roadwork.cooldown -= dt
+            if roadwork.cooldown <= 0 && size.width > 500 {
+                // 電停・信号・踏切・お店・ベンチと重ならない落ち着いた場所を選ぶ
+                for _ in 0..<12 {
+                    let rx = CGFloat.random(in: 95...(size.width - 95))
+                    let crowded = stops.contains(where: { abs($0.x - rx) < 52 })
+                        || trafficLights.contains(where: { abs($0.x - rx) < 50 })
+                        || railCrossings.contains(where: { abs($0.x - rx) < 56 })
+                        || benches.contains(where: { abs($0.x - rx) < 34 })
+                        || vendingMachines.contains(where: { abs($0.x - rx) < 34 })
+                        || ramenStalls.contains(where: { abs($0.x - rx) < 42 })
+                        || buildings.contains(where: { ($0.hasShop || $0.isFamilyHouse || $0.isApartmentHouse) && abs(($0.x + $0.width * 0.5) - rx) < ($0.width * 0.5 + 16) })
+                    if !crowded {
+                        roadwork.active = true
+                        roadwork.x = rx
+                        roadwork.fade = 0
+                        roadwork.duration = CGFloat.random(in: 30...44)
+                        break
+                    }
+                }
+                if !roadwork.active { roadwork.cooldown = 18 }
+            }
+        }
+    }
+
+    private func updateAirplaneAndRainbow(dt: CGFloat, settings: WeatherSettingsSnapshot, resolvedTime: TownTimeMode) {
+        // 1. 高空をゆっくり横切る飛行機（赤・白の点滅灯）
+        if airplane.active {
+            airplane.x += airplane.vx * dt
+            airplane.y += airplane.vy * dt
+            airplane.blinkPhase += dt * 4.5
+            if airplane.x > size.width + 60 || airplane.x < -60 {
+                airplane.active = false
+                airplane.cooldown = CGFloat.random(in: 24...52)
+            }
+        } else {
+            airplane.cooldown -= dt
+            if airplane.cooldown <= 0 && size.width > 400 {
+                let dir: CGFloat = Bool.random() ? 1 : -1
+                airplane.active = true
+                airplane.x = dir > 0 ? -30 : size.width + 30
+                airplane.y = CGFloat.random(in: 148...205)
+                airplane.vx = dir * CGFloat.random(in: 15...22)
+                airplane.vy = CGFloat.random(in: -1.4...1.8)
+            }
+        }
+
+        // 2. 雨上がりのうっすら虹（雨から晴れ系へ切り替わったあと数分間だけ淡く現れる）
+        if settings.weather.isRainy {
+            recentRainMemory = min(150.0, recentRainMemory + dt * 12.0)
+            rainbowAlpha = max(0, rainbowAlpha - dt * 0.4)
+        } else {
+            let daylightSky = (resolvedTime == .morning || resolvedTime == .day || resolvedTime == .evening)
+            if recentRainMemory > 0 && daylightSky && !settings.weather.isSnowy {
+                recentRainMemory = max(0, recentRainMemory - dt)
+                let target = min(1.0, recentRainMemory / 25.0) * 0.16
+                rainbowAlpha += (target - rainbowAlpha) * min(1, dt * 0.45)
+            } else {
+                recentRainMemory = max(0, recentRainMemory - dt * 3.0)
+                rainbowAlpha = max(0, rainbowAlpha - dt * 0.25)
+            }
         }
     }
 
@@ -2314,6 +2609,10 @@ final class MiniTownEngine {
         railCrossings.removeAll()
         utilityPoles.removeAll()
         wireBirds.removeAll()
+        strayCats.removeAll()
+        pigeons.removeAll()
+        mailboxes.removeAll()
+        roadwork = TownRoadworkEvent()
         tram = TownTram(x: -120, direction: 1, speed: 52, length: 68, height: 18, active: false, cooldown: 5.0)
         let isNeon = (currentTheme == .neon)
 
@@ -2789,6 +3088,55 @@ final class MiniTownEngine {
             }
         }
 
+        // 赤い郵便ポスト（いつもの街の各スペースに1基目安、干渉回避）
+        if !isNeon {
+            let postCount = max(1, min(3, screenUnits))
+            let postSpan = width / CGFloat(postCount)
+            for idx in 0..<postCount {
+                var mx = CGFloat(idx) * postSpan + postSpan * 0.45
+                for _ in 0..<8 {
+                    var nudged = false
+                    for b in buildings where (b.hasShop || b.isFamilyHouse || b.isApartmentHouse)
+                        && abs((b.x + b.width * 0.5) - mx) < b.width * 0.5 + 12 { mx += 28; nudged = true }
+                    for stop in stops where abs(stop.x - mx) < 30 { mx += 32; nudged = true }
+                    for sig in trafficLights where abs(sig.x - mx) < 26 { mx += 28; nudged = true }
+                    for cr in railCrossings where abs(cr.x - mx) < 32 { mx += 34; nudged = true }
+                    for vm in vendingMachines where abs(vm.x - mx) < 22 { mx += 26; nudged = true }
+                    for bn in benches where abs(bn.x - mx) < 24 { mx += 28; nudged = true }
+                    for l in lamps where abs(l.x - mx) < 16 { mx += 20; nudged = true }
+                    if abs(streetClockX - mx) < 26 { mx += 28; nudged = true }
+                    if !nudged { break }
+                }
+                mx = max(55, min(width - 55, mx))
+                mailboxes.append(TownMailbox(x: mx))
+            }
+        }
+
+        // 街角の野良猫（いつもの街に2〜3匹、ネオン街に1〜2匹）
+        let catCount = isNeon ? max(1, min(2, screenUnits)) : max(2, min(4, screenUnits + 1))
+        for idx in 0..<catCount {
+            let cx = width * (CGFloat(idx) + 0.5) / CGFloat(catCount) + CGFloat.random(in: -80...80)
+            strayCats.append(TownStrayCat(
+                x: max(45, min(width - 45, cx)),
+                direction: Bool.random() ? 1 : -1,
+                coat: idx % 3,
+                state: idx == 0 ? .walking : .napping,
+                stateTimer: CGFloat.random(in: 7...16)
+            ))
+        }
+
+        // 歩道のハト（いつもの街の朝〜昼に3〜6羽）
+        if !isNeon {
+            let pigeonCount = max(3, min(7, screenUnits * 2 + 1))
+            for idx in 0..<pigeonCount {
+                let clusterCenter = width * (CGFloat(idx / 2) + 0.35) / CGFloat(max(1, (pigeonCount + 1) / 2))
+                pigeons.append(TownPigeon(
+                    x: max(50, min(width - 50, clusterCenter + CGFloat.random(in: -22...22))),
+                    direction: Bool.random() ? 1 : -1
+                ))
+            }
+        }
+
         // 雨の日の水たまり候補（ネオン街ではピンク・シアン・紫のネオン反射が付く）
         let puddleCount = max(2, min(16, (isNeon ? 3 : 2) * screenUnits + 1))
         let puddleNeonHues: [CGFloat] = [0.90, 0.52, 0.78, 0.96]
@@ -2843,14 +3191,20 @@ final class MiniTownEngine {
             } else if idx == flirterIndex {
                 person.canFlirt = true
             } else {
-                // リアルな日常属性を割り当て（会社員・学生・キャリーケース・普段着）
+                // リアルな日常属性を割り当て（会社員・学生・キャリーケース・ベビーカー親子・お年寄り・普段着）
                 let archRoll = CGFloat.random(in: 0...1)
-                if archRoll < 0.28 {
+                if archRoll < 0.26 {
                     person.archetype = .salaryman
-                } else if archRoll < 0.50 {
+                } else if archRoll < 0.46 {
                     person.archetype = .student
-                } else if archRoll < 0.62 {
+                } else if archRoll < 0.57 {
                     person.archetype = .traveler
+                } else if !isNeon && archRoll < 0.65 {
+                    person.archetype = .parentStroller
+                    person.baseSpeed = CGFloat.random(in: 15...20)
+                } else if !isNeon && archRoll < 0.73 {
+                    person.archetype = .elderly
+                    person.baseSpeed = CGFloat.random(in: 14...18)
                 } else {
                     person.archetype = .casual
                 }
@@ -2942,6 +3296,23 @@ final class MiniTownEngine {
                 isDelivery: isDelivery,
                 active: idx == 0,
                 cooldown: idx == 0 ? 0 : CGFloat.random(in: 5.0...14.0)
+            ))
+        }
+
+        // 赤い郵便配達カブ（いつもの街の朝〜昼に集配して回る）
+        if !isNeon {
+            cyclists.append(TownCyclist(
+                x: -36,
+                direction: 1,
+                baseSpeed: 62,
+                pedalPhase: 0,
+                wheelAngle: 0,
+                frameHue: 0.0,
+                raincoatHue: 0.0,
+                isDelivery: false,
+                isPostalScooter: true,
+                active: false,
+                cooldown: CGFloat.random(in: 4.0...10.0)
             ))
         }
     }

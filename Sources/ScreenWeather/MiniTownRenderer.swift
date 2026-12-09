@@ -30,6 +30,14 @@ extension MiniTownEngine {
         // 0. 時間連動の地平線グロー・太陽・月（現在の画面ビューポート幅に合わせて描画）
         drawSkyAndCelestial(hour: displayHour, weather: weather, viewportOffsetX: viewportOffsetX, viewportWidth: viewW, in: ctx, alpha: alpha)
 
+        // 0.2. 雨上がりのうっすら虹 & 遠くの高空を横切る飛行機（点滅灯）
+        if rainbowAlpha > 0.005 {
+            drawPostRainRainbow(viewportOffsetX: viewportOffsetX, viewportWidth: viewW, in: ctx, alpha: alpha * rainbowAlpha)
+        }
+        if airplane.active && airplane.x >= visMinX - 40 && airplane.x <= visMaxX + 40 {
+            drawAirplane(airplane, in: ctx, alpha: alpha, lighting: lighting)
+        }
+
         // 0.5. 3層目の遠景シルエット＆ゆっくり点滅する赤い航空障害灯
         if !distantLandmarks.isEmpty {
             drawDistantSkyline(visMinX: visMinX, visMaxX: visMaxX, in: ctx, alpha: alpha, lighting: lighting)
@@ -176,8 +184,14 @@ extension MiniTownEngine {
         for bench in benches where bench.x >= visMinX && bench.x <= visMaxX {
             drawBench(bench, in: ctx, alpha: alpha)
         }
+        for mb in mailboxes where mb.x >= visMinX && mb.x <= visMaxX {
+            drawMailbox(mb, in: ctx, alpha: alpha)
+        }
         for trash in trashSpots where trash.amount > 0.03 && trash.x >= visMinX && trash.x <= visMaxX {
             drawTrashSpot(trash, in: ctx, alpha: alpha * trash.amount)
+        }
+        if roadwork.active && roadwork.fade > 0.02 && roadwork.x >= visMinX && roadwork.x <= visMaxX {
+            drawRoadwork(roadwork, in: ctx, alpha: alpha * roadwork.fade, lighting: lighting)
         }
         for stall in ramenStalls where stall.fade > 0.02 && stall.x >= visMinX && stall.x <= visMaxX {
             drawRamenStall(stall, in: ctx, alpha: alpha * stall.fade, lighting: lighting)
@@ -216,6 +230,17 @@ extension MiniTownEngine {
             if person.hasDog {
                 let dogGround = min(14, groundSnowHeight(person.dogX) * 0.65)
                 drawLeash(person, personGroundY: groundY, dogGroundY: dogGround, in: ctx, alpha: personAlpha, weather: weather)
+            }
+        }
+
+        // 7.2. 足元の野良猫・歩道のハト
+        for cat in strayCats where cat.x >= visMinX && cat.x <= visMaxX {
+            drawStrayCat(cat, in: ctx, alpha: alpha)
+        }
+        let pigeonDayVis = (currentTheme != .neon) && !weather.isRainy && !weather.isSnowy && lighting.lampGlowAlpha < 0.45
+        if pigeonDayVis {
+            for pg in pigeons where pg.x >= visMinX && pg.x <= visMaxX {
+                drawPigeon(pg, in: ctx, alpha: alpha)
             }
         }
 
@@ -905,6 +930,44 @@ extension MiniTownEngine {
                 ctx.setFillColor(NSColor(calibratedWhite: 0.10, alpha: alpha).cgColor)
                 ctx.fillEllipse(in: CGRect(x: cx - 1.7, y: baseY, width: 1.3, height: 1.3))
                 ctx.fillEllipse(in: CGRect(x: cx + 0.5, y: baseY, width: 1.3, height: 1.3))
+            case .parentStroller:
+                // 前方をゆっくり押すベビーカー（フード＆ハンドル＆2輪）
+                let sx = baseX + p.direction * 7.6
+                let sy = baseY + 1.4
+                // 押す腕＆ハンドルフレーム
+                ctx.setStrokeColor(NSColor(calibratedRed: 0.23, green: 0.26, blue: 0.35, alpha: alpha * 0.94).cgColor)
+                ctx.setLineWidth(1.1)
+                ctx.beginPath()
+                ctx.move(to: CGPoint(x: baseX + leanX + p.direction * 1.2, y: shoulderY - 0.8))
+                ctx.addLine(to: CGPoint(x: sx - p.direction * 2.6, y: sy + 5.8))
+                ctx.addLine(to: CGPoint(x: sx - p.direction * 0.8, y: sy + 1.0))
+                ctx.move(to: CGPoint(x: sx - p.direction * 1.8, y: sy + 1.2))
+                ctx.addLine(to: CGPoint(x: sx + p.direction * 2.2, y: sy + 1.2))
+                ctx.strokePath()
+                // シート＆丸い日よけフード
+                ctx.setFillColor(NSColor(calibratedRed: 0.24, green: 0.28, blue: 0.38, alpha: alpha * 0.96).cgColor)
+                ctx.addPath(CGPath(roundedRect: CGRect(x: sx - 2.6, y: sy + 1.6, width: 5.2, height: 3.4), cornerWidth: 1.2, cornerHeight: 1.2, transform: nil))
+                ctx.fillPath()
+                let hood = CGMutablePath()
+                hood.addArc(center: CGPoint(x: sx - p.direction * 0.4, y: sy + 4.4), radius: 2.5, startAngle: 0, endAngle: .pi, clockwise: false)
+                hood.closeSubpath()
+                ctx.addPath(hood)
+                ctx.setFillColor(NSColor(calibratedRed: 0.32, green: 0.36, blue: 0.48, alpha: alpha * 0.95).cgColor)
+                ctx.fillPath()
+                // 車輪
+                ctx.setFillColor(NSColor(calibratedWhite: 0.10, alpha: alpha).cgColor)
+                ctx.fillEllipse(in: CGRect(x: sx - 2.4, y: baseY, width: 1.8, height: 1.8))
+                ctx.fillEllipse(in: CGRect(x: sx + 0.8, y: baseY, width: 1.8, height: 1.8))
+            case .elderly:
+                // 杖をついてマイペースに歩くお年寄り
+                let caneTop = CGPoint(x: baseX + p.direction * 2.8, y: hipY + 0.8)
+                let caneTip = CGPoint(x: baseX + p.direction * (4.6 + (still ? 0 : stride * 0.25)), y: baseY)
+                ctx.setStrokeColor(NSColor(calibratedRed: 0.44, green: 0.30, blue: 0.18, alpha: alpha * 0.94).cgColor)
+                ctx.setLineWidth(1.0)
+                ctx.beginPath()
+                ctx.move(to: caneTop)
+                ctx.addLine(to: caneTip)
+                ctx.strokePath()
             case .casual:
                 break
             }
@@ -3629,6 +3692,52 @@ extension MiniTownEngine {
         ctx.setLineCap(.round)
         ctx.setLineJoin(.round)
 
+        // 赤い郵便配達カブ（郵便ボックス・赤い車体・白ヘルメットの配達員）
+        if c.isPostalScooter {
+            // 小さな前照灯（夕方〜夜）
+            if lighting.headlightAlpha > 0.05 {
+                let lo = CGPoint(x: 6.8, y: 8.2)
+                ctx.setFillColor(NSColor(calibratedRed: 1.0, green: 0.96, blue: 0.76, alpha: 0.26 * alpha * lighting.headlightAlpha).cgColor)
+                let beam = CGMutablePath()
+                beam.move(to: CGPoint(x: lo.x, y: lo.y + 0.8))
+                beam.addLine(to: CGPoint(x: lo.x + 34, y: lo.y + 6.0))
+                beam.addLine(to: CGPoint(x: lo.x + 34, y: max(0, lo.y - 6.0)))
+                beam.addLine(to: CGPoint(x: lo.x, y: lo.y - 0.8))
+                beam.closeSubpath()
+                ctx.addPath(beam)
+                ctx.fillPath()
+            }
+            // 前後タイヤ
+            ctx.setFillColor(NSColor(calibratedWhite: 0.12, alpha: alpha * 0.96).cgColor)
+            ctx.fillEllipse(in: CGRect(x: -8.6, y: 0, width: 5.2, height: 5.2))
+            ctx.fillEllipse(in: CGRect(x: 3.6, y: 0, width: 5.2, height: 5.2))
+            // 赤い車体＆白いレッグシールド
+            ctx.setFillColor(NSColor(calibratedRed: 0.84, green: 0.16, blue: 0.16, alpha: alpha * 0.96).cgColor)
+            ctx.addPath(CGPath(roundedRect: CGRect(x: -7.5, y: 3.4, width: 14.2, height: 3.2), cornerWidth: 1.2, cornerHeight: 1.2, transform: nil))
+            ctx.fillPath()
+            ctx.setFillColor(NSColor(calibratedWhite: 0.94, alpha: alpha * 0.92).cgColor)
+            ctx.fill(CGRect(x: 2.2, y: 3.4, width: 2.6, height: 5.6))
+            // 後部キャリアの赤い郵便ボックス
+            ctx.setFillColor(NSColor(calibratedRed: 0.86, green: 0.18, blue: 0.18, alpha: alpha * 0.98).cgColor)
+            ctx.addPath(CGPath(roundedRect: CGRect(x: -9.6, y: 6.4, width: 5.4, height: 5.0), cornerWidth: 0.8, cornerHeight: 0.8, transform: nil))
+            ctx.fillPath()
+            ctx.setFillColor(NSColor(calibratedWhite: 0.95, alpha: alpha * 0.85).cgColor)
+            ctx.fill(CGRect(x: -9.0, y: 8.6, width: 4.2, height: 0.8))
+            // 配達員シルエット（紺制服＋白いヘルメット）
+            ctx.setFillColor(NSColor(calibratedRed: 0.16, green: 0.22, blue: 0.34, alpha: alpha * 0.96).cgColor)
+            ctx.fill(CGRect(x: -2.6, y: 6.2, width: 3.6, height: 6.2))
+            ctx.setStrokeColor(NSColor(calibratedRed: 0.16, green: 0.22, blue: 0.34, alpha: alpha * 0.96).cgColor)
+            ctx.setLineWidth(1.3)
+            ctx.beginPath()
+            ctx.move(to: CGPoint(x: 0.4, y: 11.4))
+            ctx.addLine(to: CGPoint(x: 4.0, y: 9.6))
+            ctx.strokePath()
+            ctx.setFillColor(NSColor(calibratedWhite: 0.95, alpha: alpha * 0.96).cgColor)
+            ctx.fillEllipse(in: CGRect(x: -2.4, y: 12.2, width: 4.2, height: 4.0))
+            ctx.restoreGState()
+            return
+        }
+
         // 夕方〜夜・悪天候時は小さな前照灯の光芒
         if lighting.headlightAlpha > 0.05 {
             let lampOrigin = CGPoint(x: frontX + 1.2, y: wheelY + 5.2)
@@ -5232,6 +5341,310 @@ extension MiniTownEngine {
             ctx.fillEllipse(in: CGRect(x: cx + lean + dir * 0.8 - 0.5, y: headY + 1.8, width: 1.1, height: 1.1))
         }
 
+        ctx.restoreGState()
+    }
+
+    /// 赤い郵便ポスト（日本の街角の四角い赤ポスト）
+    private func drawMailbox(_ mb: TownMailbox, in ctx: CGContext, alpha: CGFloat) {
+        let x = mb.x
+        ctx.saveGState()
+        // 支柱
+        ctx.setFillColor(NSColor(calibratedWhite: 0.22, alpha: alpha * 0.94).cgColor)
+        ctx.fill(CGRect(x: x - 0.9, y: 0, width: 1.8, height: 5.5))
+        // 赤いポスト本体
+        ctx.setFillColor(NSColor(calibratedRed: 0.86, green: 0.18, blue: 0.18, alpha: alpha * 0.96).cgColor)
+        ctx.addPath(CGPath(roundedRect: CGRect(x: x - 2.6, y: 5.2, width: 5.2, height: 6.4), cornerWidth: 0.9, cornerHeight: 0.9, transform: nil))
+        ctx.fillPath()
+        // 差し出し口スリット
+        ctx.setFillColor(NSColor(calibratedWhite: 0.12, alpha: alpha * 0.85).cgColor)
+        ctx.fill(CGRect(x: x - 1.6, y: 9.6, width: 3.2, height: 0.8))
+        ctx.restoreGState()
+    }
+
+    /// たまに出る小規模な道路工事（光るカラーコーン＋赤い誘導棒を振る警備員）
+    private func drawRoadwork(_ rw: TownRoadworkEvent, in ctx: CGContext, alpha: CGFloat, lighting: TownLighting) {
+        let cx = rw.x
+        ctx.saveGState()
+        ctx.setLineCap(.round)
+
+        // 2つの赤いカラーコーン（反射白帯＋上部LED点滅）
+        let blink = sin(clock * 5.8) > 0
+        for ox in [-12.0, 12.0] as [CGFloat] {
+            let x = cx + ox
+            let cone = CGMutablePath()
+            cone.move(to: CGPoint(x: x - 2.3, y: 0))
+            cone.addLine(to: CGPoint(x: x + 2.3, y: 0))
+            cone.addLine(to: CGPoint(x: x + 0.6, y: 6.2))
+            cone.addLine(to: CGPoint(x: x - 0.6, y: 6.2))
+            cone.closeSubpath()
+            ctx.addPath(cone)
+            ctx.setFillColor(NSColor(calibratedRed: 0.94, green: 0.26, blue: 0.14, alpha: alpha * 0.96).cgColor)
+            ctx.fillPath()
+            // 白い反射帯
+            ctx.setFillColor(NSColor(calibratedWhite: 0.96, alpha: alpha * 0.88).cgColor)
+            ctx.fill(CGRect(x: x - 1.3, y: 2.5, width: 2.6, height: 1.1))
+            // 点滅LED
+            if blink {
+                let pt = CGPoint(x: x, y: 6.8)
+                if let g = CGGradient(
+                    colorsSpace: CGColorSpaceCreateDeviceRGB(),
+                    colors: [
+                        NSColor(calibratedRed: 1.0, green: 0.20, blue: 0.14, alpha: (0.55 + 0.30 * lighting.lampGlowAlpha) * alpha).cgColor,
+                        NSColor(calibratedRed: 1.0, green: 0.16, blue: 0.12, alpha: 0).cgColor
+                    ] as CFArray,
+                    locations: [0, 1]
+                ) {
+                    ctx.drawRadialGradient(g, startCenter: pt, startRadius: 0.3, endCenter: pt, endRadius: 6.5, options: [])
+                }
+                ctx.setFillColor(NSColor(calibratedRed: 1.0, green: 0.28, blue: 0.20, alpha: alpha).cgColor)
+                ctx.fillEllipse(in: CGRect(x: pt.x - 1.0, y: pt.y - 1.0, width: 2.0, height: 2.0))
+            }
+        }
+
+        // 黄黒の小さなバリケード
+        ctx.setFillColor(NSColor(calibratedRed: 0.95, green: 0.80, blue: 0.18, alpha: alpha * 0.94).cgColor)
+        ctx.fill(CGRect(x: cx - 7.0, y: 4.0, width: 14.0, height: 1.8))
+        ctx.setFillColor(NSColor(calibratedWhite: 0.12, alpha: alpha * 0.94).cgColor)
+        for sx in [-5.4, -1.4, 2.6] as [CGFloat] {
+            ctx.fill(CGRect(x: cx + sx, y: 4.0, width: 2.0, height: 1.8))
+        }
+        ctx.setStrokeColor(NSColor(calibratedWhite: 0.24, alpha: alpha * 0.92).cgColor)
+        ctx.setLineWidth(1.0)
+        ctx.beginPath()
+        ctx.move(to: CGPoint(x: cx - 5.2, y: 0))
+        ctx.addLine(to: CGPoint(x: cx - 5.2, y: 4.2))
+        ctx.move(to: CGPoint(x: cx + 5.2, y: 0))
+        ctx.addLine(to: CGPoint(x: cx + 5.2, y: 4.2))
+        ctx.strokePath()
+
+        // 反射ベスト＆赤い光る誘導棒を振る警備員
+        let gx = cx + 17.5
+        ctx.setStrokeColor(NSColor(calibratedRed: 0.16, green: 0.22, blue: 0.34, alpha: alpha * 0.96).cgColor)
+        ctx.setLineWidth(1.5)
+        ctx.beginPath()
+        ctx.move(to: CGPoint(x: gx - 1.2, y: 0))
+        ctx.addLine(to: CGPoint(x: gx - 0.6, y: 6.2))
+        ctx.move(to: CGPoint(x: gx + 1.2, y: 0))
+        ctx.addLine(to: CGPoint(x: gx + 0.6, y: 6.2))
+        ctx.strokePath()
+        // 胴体＋蛍光黄緑の反射ベスト
+        ctx.setFillColor(NSColor(calibratedRed: 0.16, green: 0.22, blue: 0.34, alpha: alpha * 0.96).cgColor)
+        ctx.fill(CGRect(x: gx - 2.0, y: 6.0, width: 4.0, height: 5.8))
+        ctx.setFillColor(NSColor(calibratedRed: 0.80, green: 0.96, blue: 0.28, alpha: alpha * 0.88).cgColor)
+        ctx.fill(CGRect(x: gx - 1.8, y: 7.4, width: 3.6, height: 3.2))
+        // 頭＋ヘルメット
+        ctx.setFillColor(NSColor(calibratedRed: 0.24, green: 0.26, blue: 0.34, alpha: alpha * 0.96).cgColor)
+        ctx.fillEllipse(in: CGRect(x: gx - 2.2, y: 11.8, width: 4.4, height: 4.4))
+        ctx.setFillColor(NSColor(calibratedWhite: 0.94, alpha: alpha * 0.95).cgColor)
+        ctx.fill(CGRect(x: gx - 2.4, y: 14.4, width: 4.8, height: 1.8))
+
+        // 赤く光る誘導棒をゆっくり左右に振る
+        let wave = sin(rw.wavePhase) * 0.55
+        let hand = CGPoint(x: gx - 1.8, y: 10.6)
+        let tip = CGPoint(x: hand.x - 4.2 + wave * 3.8, y: hand.y + 4.8 + cos(rw.wavePhase) * 1.2)
+        if let bGrad = CGGradient(
+            colorsSpace: CGColorSpaceCreateDeviceRGB(),
+            colors: [
+                NSColor(calibratedRed: 1.0, green: 0.18, blue: 0.18, alpha: (0.45 + 0.35 * lighting.lampGlowAlpha) * alpha).cgColor,
+                NSColor(calibratedRed: 1.0, green: 0.12, blue: 0.12, alpha: 0).cgColor
+            ] as CFArray,
+            locations: [0, 1]
+        ) {
+            ctx.drawRadialGradient(bGrad, startCenter: tip, startRadius: 0.5, endCenter: tip, endRadius: 8.5, options: [])
+        }
+        ctx.setStrokeColor(NSColor(calibratedRed: 1.0, green: 0.22, blue: 0.20, alpha: alpha * 0.98).cgColor)
+        ctx.setLineWidth(1.5)
+        ctx.beginPath()
+        ctx.move(to: hand)
+        ctx.addLine(to: tip)
+        ctx.strokePath()
+
+        ctx.restoreGState()
+    }
+
+    /// 街の野良猫（茶トラ・ハチワレ・三毛／歩く・丸まって寝る・高所で尻尾ゆらゆら・なでられ反応）
+    private func drawStrayCat(_ cat: TownStrayCat, in ctx: CGContext, alpha: CGFloat) {
+        let coatColor: NSColor = {
+            switch cat.coat {
+            case 0: return NSColor(calibratedRed: 0.78, green: 0.50, blue: 0.24, alpha: alpha * 0.95)
+            case 1: return NSColor(calibratedRed: 0.16, green: 0.17, blue: 0.22, alpha: alpha * 0.95)
+            default: return NSColor(calibratedRed: 0.88, green: 0.84, blue: 0.76, alpha: alpha * 0.95)
+            }
+        }()
+
+        ctx.saveGState()
+        ctx.translateBy(x: cat.x, y: cat.y)
+        ctx.scaleBy(x: cat.direction, y: 1.0)
+        ctx.setLineCap(.round)
+
+        if cat.state == .napping || cat.state == .sheltering {
+            // 丸くなってうずくまる姿
+            ctx.setFillColor(coatColor.cgColor)
+            ctx.fillEllipse(in: CGRect(x: -3.2, y: 0.2, width: 6.4, height: 3.4))
+            ctx.fillEllipse(in: CGRect(x: 1.6, y: 1.4, width: 2.8, height: 2.6))
+            // 小さな三角耳
+            let ear = CGMutablePath()
+            ear.move(to: CGPoint(x: 2.2, y: 3.6))
+            ear.addLine(to: CGPoint(x: 2.8, y: 5.0))
+            ear.addLine(to: CGPoint(x: 3.5, y: 3.6))
+            ear.closeSubpath()
+            ctx.addPath(ear)
+            ctx.fillPath()
+        } else if cat.state == .perched || cat.state == .petted {
+            // 座って尻尾をゆらゆらさせる姿
+            let tailSway = sin(cat.tailPhase) * (cat.state == .petted ? 2.4 : 1.4)
+            ctx.setStrokeColor(coatColor.cgColor)
+            ctx.setLineWidth(1.1)
+            ctx.beginPath()
+            ctx.move(to: CGPoint(x: -2.0, y: 1.2))
+            ctx.addQuadCurve(to: CGPoint(x: -4.2 + tailSway * 0.5, y: 4.8), control: CGPoint(x: -4.5, y: 2.2))
+            ctx.strokePath()
+            ctx.setFillColor(coatColor.cgColor)
+            ctx.fillEllipse(in: CGRect(x: -2.4, y: 0.2, width: 4.4, height: 4.6))
+            ctx.fillEllipse(in: CGRect(x: -1.4, y: 4.0, width: 3.2, height: 3.0))
+            // 両耳
+            let ears = CGMutablePath()
+            ears.move(to: CGPoint(x: -1.1, y: 6.4))
+            ears.addLine(to: CGPoint(x: -0.6, y: 8.1))
+            ears.addLine(to: CGPoint(x: 0.1, y: 6.6))
+            ears.move(to: CGPoint(x: 0.4, y: 6.6))
+            ears.addLine(to: CGPoint(x: 1.2, y: 8.1))
+            ears.addLine(to: CGPoint(x: 1.6, y: 6.4))
+            ctx.addPath(ears)
+            ctx.fillPath()
+        } else {
+            // しなやかに歩く野良猫
+            let step = sin(cat.walkPhase) * 1.4
+            let tailSway = sin(cat.tailPhase) * 1.2
+            // しっぽ
+            ctx.setStrokeColor(coatColor.cgColor)
+            ctx.setLineWidth(1.0)
+            ctx.beginPath()
+            ctx.move(to: CGPoint(x: -3.2, y: 2.8))
+            ctx.addQuadCurve(to: CGPoint(x: -5.2, y: 6.0 + tailSway * 0.4), control: CGPoint(x: -5.4, y: 4.2))
+            ctx.strokePath()
+            // 足
+            ctx.setLineWidth(1.0)
+            ctx.beginPath()
+            ctx.move(to: CGPoint(x: -2.2, y: 2.2))
+            ctx.addLine(to: CGPoint(x: -2.2 - step, y: 0))
+            ctx.move(to: CGPoint(x: 2.0, y: 2.2))
+            ctx.addLine(to: CGPoint(x: 2.0 + step, y: 0))
+            ctx.strokePath()
+            // 胴体＋頭＋耳
+            ctx.setFillColor(coatColor.cgColor)
+            ctx.fillEllipse(in: CGRect(x: -3.5, y: 1.6, width: 6.6, height: 2.8))
+            ctx.fillEllipse(in: CGRect(x: 2.0, y: 3.0, width: 2.9, height: 2.7))
+            let ear = CGMutablePath()
+            ear.move(to: CGPoint(x: 2.5, y: 5.2))
+            ear.addLine(to: CGPoint(x: 3.2, y: 6.8))
+            ear.addLine(to: CGPoint(x: 4.0, y: 5.2))
+            ear.closeSubpath()
+            ctx.addPath(ear)
+            ctx.fillPath()
+        }
+
+        ctx.restoreGState()
+    }
+
+    /// 歩道のハト（つつき歩き＆パタパタ飛び立ち）
+    private func drawPigeon(_ pg: TownPigeon, in ctx: CGContext, alpha: CGFloat) {
+        ctx.saveGState()
+        ctx.translateBy(x: pg.x, y: pg.y)
+        ctx.scaleBy(x: pg.direction, y: 1.0)
+        ctx.setLineCap(.round)
+
+        let bodyCol = NSColor(calibratedRed: 0.56, green: 0.60, blue: 0.66, alpha: alpha * 0.92).cgColor
+        let wingCol = NSColor(calibratedRed: 0.34, green: 0.38, blue: 0.44, alpha: alpha * 0.94).cgColor
+
+        if pg.isFlying {
+            let flap = sin(pg.wingPhase) * 2.8
+            ctx.setFillColor(bodyCol)
+            ctx.fillEllipse(in: CGRect(x: -2.2, y: 0.4, width: 4.4, height: 2.2))
+            ctx.setStrokeColor(wingCol)
+            ctx.setLineWidth(1.2)
+            ctx.beginPath()
+            ctx.move(to: CGPoint(x: -0.4, y: 1.8))
+            ctx.addLine(to: CGPoint(x: -2.8, y: 2.6 + flap))
+            ctx.move(to: CGPoint(x: 0.4, y: 1.8))
+            ctx.addLine(to: CGPoint(x: 2.8, y: 2.6 + flap))
+            ctx.strokePath()
+        } else {
+            let peck = max(0, sin(pg.peckPhase) - 0.65) * 3.2
+            ctx.setFillColor(bodyCol)
+            ctx.fillEllipse(in: CGRect(x: -2.0, y: 0.8, width: 3.8, height: 2.3))
+            ctx.fillEllipse(in: CGRect(x: 1.0 + peck * 0.4, y: 2.4 - peck * 0.8, width: 1.8, height: 1.8))
+            ctx.setStrokeColor(wingCol)
+            ctx.setLineWidth(0.75)
+            ctx.beginPath()
+            ctx.move(to: CGPoint(x: -1.6, y: 1.4))
+            ctx.addLine(to: CGPoint(x: -3.2, y: 0.6))
+            ctx.strokePath()
+        }
+
+        ctx.restoreGState()
+    }
+
+    /// 遠くの高空をゆっくり横切る飛行機（赤・白の航空灯がチカチカ点滅）
+    private func drawAirplane(_ plane: TownAirplane, in ctx: CGContext, alpha: CGFloat, lighting: TownLighting) {
+        ctx.saveGState()
+        let x = plane.x
+        let y = plane.y
+        let dir: CGFloat = plane.vx >= 0 ? 1 : -1
+
+        // 昼は淡い小さな機体シルエット＋細い飛行機雲、夜は赤・白の点滅航空灯
+        let isDark = lighting.lampGlowAlpha > 0.35
+        if !isDark {
+            ctx.setStrokeColor(NSColor(calibratedWhite: 0.96, alpha: alpha * 0.22).cgColor)
+            ctx.setLineWidth(0.9)
+            ctx.beginPath()
+            ctx.move(to: CGPoint(x: x - dir * 3.0, y: y))
+            ctx.addLine(to: CGPoint(x: x - dir * 28.0, y: y - plane.vy * 1.2))
+            ctx.strokePath()
+            ctx.setFillColor(NSColor(calibratedWhite: 0.42, alpha: alpha * 0.65).cgColor)
+            ctx.fill(CGRect(x: x - 2.4, y: y - 0.5, width: 4.8, height: 1.0))
+        } else {
+            // 連続点灯の小さな赤灯＋交互点滅の白いストロボ灯
+            let strobe = sin(plane.blinkPhase) > 0.72
+            let redOn = sin(plane.blinkPhase * 0.5) > -0.2
+            if redOn {
+                ctx.setFillColor(NSColor(calibratedRed: 1.0, green: 0.22, blue: 0.20, alpha: alpha * 0.92).cgColor)
+                ctx.fillEllipse(in: CGRect(x: x - 1.1, y: y - 1.1, width: 2.2, height: 2.2))
+            }
+            if strobe {
+                let wx = x + dir * 2.2
+                if let g = CGGradient(
+                    colorsSpace: CGColorSpaceCreateDeviceRGB(),
+                    colors: [
+                        NSColor(calibratedWhite: 1.0, alpha: 0.65 * alpha).cgColor,
+                        NSColor(calibratedWhite: 1.0, alpha: 0).cgColor
+                    ] as CFArray,
+                    locations: [0, 1]
+                ) {
+                    ctx.drawRadialGradient(g, startCenter: CGPoint(x: wx, y: y), startRadius: 0.3, endCenter: CGPoint(x: wx, y: y), endRadius: 6.5, options: [])
+                }
+                ctx.setFillColor(NSColor(calibratedWhite: 1.0, alpha: alpha * 0.98).cgColor)
+                ctx.fillEllipse(in: CGRect(x: wx - 1.0, y: y - 1.0, width: 2.0, height: 2.0))
+            }
+        }
+        ctx.restoreGState()
+    }
+
+    /// 雨上がりの空の向こうにうっすら浮かぶ淡い虹
+    private func drawPostRainRainbow(viewportOffsetX: CGFloat, viewportWidth: CGFloat, in ctx: CGContext, alpha: CGFloat) {
+        ctx.saveGState()
+        let center = CGPoint(x: viewportOffsetX + viewportWidth * 0.56, y: 12)
+        let baseR = min(viewportWidth * 0.36, 260.0)
+        let hues: [CGFloat] = [0.02, 0.11, 0.24, 0.54, 0.74]
+        ctx.setLineCap(.butt)
+        for (idx, h) in hues.enumerated() {
+            let r = baseR - CGFloat(idx) * 3.8
+            ctx.setStrokeColor(NSColor(calibratedHue: h, saturation: 0.62, brightness: 0.96, alpha: alpha).cgColor)
+            ctx.setLineWidth(4.2)
+            ctx.beginPath()
+            ctx.addArc(center: center, radius: r, startAngle: 0.08, endAngle: .pi - 0.08, clockwise: false)
+            ctx.strokePath()
+        }
         ctx.restoreGState()
     }
 }
