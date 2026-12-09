@@ -452,7 +452,10 @@ final class MiniTownEngine {
                 }
             } else if p.isHailingTaxi {
                 p.standing = true
-                p.hailTimer -= dt
+                let taxiIncoming = cars.contains { $0.pickupPassengerID == p.id && !$0.isOffDuty }
+                if !taxiIncoming {
+                    p.hailTimer -= dt
+                }
                 if p.hailTimer <= 0 || currentTheme != .neon {
                     p.isHailingTaxi = false
                     p.hailCooldown = CGFloat.random(in: 24...42)
@@ -757,14 +760,21 @@ final class MiniTownEngine {
                 } else if p.sitBlend >= 0.2 {
                     p.standing = true
                 } else if p.buildingSnowmanID == nil && !p.isShoveling {
-                    // 傘を持たない人が雨に降られたら、最寄りの屋根（お店オーニング・電停）へ駆け込んで雨宿り！
+                    // 傘を持たない人が雨に降られたら、最寄りの屋根（お店オーニング・電停）へ駆け込んで雨宿り！（1スポット最大2人まで＆重ならない位置に整列）
                     if wantsUmbrella && !p.hasOwnUmbrella && !underMouseUmbrella && p.groupSize == 1 && !p.isCouple {
-                        if p.shelterTargetX == nil, let nearest = shelterXs.min(by: { abs($0 - p.x) < abs($1 - p.x) }), abs(nearest - p.x) < 280 {
-                            p.shelterTargetX = nearest + CGFloat.random(in: -5...5)
+                        if p.shelterTargetX == nil {
+                            let availableShelters = shelterXs.filter { sx in
+                                people.filter { $0.id != p.id && $0.shelterTargetX != nil && abs($0.shelterTargetX! - sx) < 16 }.count < 2
+                            }
+                            if let nearest = availableShelters.min(by: { abs($0 - p.x) < abs($1 - p.x) }), abs(nearest - p.x) < 240 {
+                                let existing = people.filter { $0.id != p.id && $0.shelterTargetX != nil && abs($0.shelterTargetX! - nearest) < 16 }.count
+                                let slotOffset: CGFloat = existing == 0 ? -7.0 : 7.0
+                                p.shelterTargetX = nearest + slotOffset
+                            }
                         }
                         if let sx = p.shelterTargetX {
                             let dx = sx - p.x
-                            if abs(dx) <= 3.5 {
+                            if abs(dx) <= 2.5 {
                                 p.isShelteringRain = true
                                 p.standing = true
                             } else {
@@ -798,14 +808,15 @@ final class MiniTownEngine {
                         continue
                     }
 
-                    // ネオン街の夕方〜深夜：道端で手を挙げてタクシーを止める（同時に1人まで）
+                    // ネオン街の夕方〜深夜：道端で手を挙げてタクシーを止める（各エリア付近で1人まで、信号の邪魔にならない位置で）
                     if currentTheme == .neon && (resolvedTime == .evening || resolvedTime == .night || resolvedTime == .lateNight)
                         && p.groupSize == 1 && !p.isCouple && !p.canFlirt && !p.hasDog && p.hailCooldown <= 0 && p.phoneTimer <= 0
-                        && !people.contains(where: { $0.isHailingTaxi || $0.isBoardingTaxi })
-                        && cars.contains(where: { $0.isTaxi && !$0.isOffDuty && $0.pickupPassengerID == nil && ($0.x - p.x) * $0.direction < -35 && ($0.x - p.x) * $0.direction > -240 })
-                        && CGFloat.random(in: 0...1) < dt * 0.25 {
+                        && !people.contains(where: { ($0.isHailingTaxi || $0.isBoardingTaxi) && abs($0.x - p.x) < 750 })
+                        && !trafficLights.contains(where: { abs($0.x - p.x) < 60 })
+                        && cars.contains(where: { $0.isTaxi && !$0.isOffDuty && $0.pickupPassengerID == nil && ($0.x - p.x) * $0.direction < -55 && ($0.x - p.x) * $0.direction > -240 })
+                        && CGFloat.random(in: 0...1) < dt * 0.55 {
                         p.isHailingTaxi = true
-                        p.hailTimer = 10.5
+                        p.hailTimer = 14.0
                         p.standing = true
                         people[i] = p
                         continue
@@ -1090,8 +1101,8 @@ final class MiniTownEngine {
             if let pid = cars[i].pickupPassengerID {
                 if let pIdx = people.firstIndex(where: { $0.id == pid }), people[pIdx].isHailingTaxi {
                     let d = (people[pIdx].x - cars[i].x) * cars[i].direction
-                    if d > -4 && d < 95 {
-                        if d <= 5.5 {
+                    if d > -10 && d < 120 {
+                        if d <= 9.0 {
                             targetSpeed = 0
                             cars[i].currentSpeed = 0
                             cars[i].dwellTimer = 1.65
@@ -1099,11 +1110,11 @@ final class MiniTownEngine {
                             people[pIdx].isBoardingTaxi = true
                             continue
                         } else {
-                            let frac = max(0.08, (d - 4) / 91.0)
+                            let frac = max(0.10, (d - 6) / 114.0)
                             targetSpeed = min(targetSpeed, cars[i].speed * frac)
                             shouldBrake = true
                         }
-                    } else if d <= -4 {
+                    } else if d <= -10 {
                         cars[i].pickupPassengerID = nil
                     }
                 } else {
@@ -2295,8 +2306,8 @@ final class MiniTownEngine {
                 person.baseSpeed = CGFloat.random(in: 17...22)
             } else if idx == flirterIndex {
                 person.canFlirt = true
-            } else if CGFloat.random(in: 0...1) < 0.26 {
-                // 約4人に1人は傘を持っておらず、雨が降ると屋根へ雨宿りに駆け込む
+            } else if CGFloat.random(in: 0...1) < 0.16 {
+                // 一部の人は傘を持っておらず、雨が降ると最寄りの屋根へ雨宿りに駆け込む
                 person.hasOwnUmbrella = false
             }
             people.append(person)
@@ -2315,16 +2326,17 @@ final class MiniTownEngine {
             }
         }
 
-        // Miniature cars along the bottom road (ネオン街は行灯タクシー＋深夜の巡回パトカー1台)
-        let carCount = isNeon ? max(4, min(14, Int(width / 280))) : max(3, min(12, Int(width / 340)))
+        // Miniature cars along the bottom road (ネオン街は行灯タクシー＋深夜の巡回パトカー1台、等間隔配置で渋滞しにくく)
+        let carCount = isNeon ? max(3, min(8, Int(width / 460))) : max(2, min(7, Int(width / 520)))
         let carHues: [CGFloat] = [0.02, 0.58, 0.12, 0.35, 0.78]
         for idx in 0..<carCount {
             let dir: CGFloat = idx % 2 == 0 ? 1 : -1
             let isPatrol = isNeon && (idx == carCount - 1)
-            let isTaxi = isNeon && !isPatrol && (idx != carCount - 2)
-            let spd = CGFloat.random(in: isPatrol ? 54...68 : (isTaxi ? 58...86 : 62...96))
+            let isTaxi = isNeon && !isPatrol
+            let spd = CGFloat.random(in: isPatrol ? 54...66 : (isTaxi ? 56...78 : 60...86))
+            let spacedX = (CGFloat(idx) + 0.5) * (width / CGFloat(max(1, carCount)))
             cars.append(TownCar(
-                x: CGFloat.random(in: 0...width),
+                x: spacedX,
                 direction: dir,
                 speed: spd,
                 currentSpeed: spd,
