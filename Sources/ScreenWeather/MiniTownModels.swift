@@ -77,6 +77,9 @@ struct TownBuilding {
     // (7) 家族の生活が4つの窓から見える2階建て住宅（いつもの街に1軒）
     var isFamilyHouse: Bool = false
     var familyPhase: CGFloat = 0
+    var familyDoorOffset: CGFloat = 10
+    var familyDoorOpen: CGFloat = 0
+    var familyDoorCooldown: CGFloat = 12
 
     var roofTopY: CGFloat {
         height + roofHeight
@@ -177,6 +180,19 @@ struct TownPerson {
     var coupleDestination: ShopKind? = nil
     // (10) 複数人グループ移動（1 = 単独、3〜4 = 3〜4人のグループ）
     var groupSize: Int = 1
+    // (11) 雨宿り（傘を持たない人がオーニングや電停へ駆け込み、マウス傘で歩き出す）
+    var hasOwnUmbrella: Bool = true
+    var isShelteringRain: Bool = false
+    var shelterTargetX: CGFloat? = nil
+    // (12) 流れ星を見上げる
+    var stargazeTimer: CGFloat = 0
+    // (13) ネオン街で手を挙げてタクシーを止めて乗車
+    var isHailingTaxi: Bool = false
+    var hailTimer: CGFloat = 0
+    var hailCooldown: CGFloat = 0
+    var isBoardingTaxi: Bool = false
+    // (14) 家族の家の玄関からの帰宅/出勤演出
+    var familyHouseIndex: Int? = nil
 }
 
 struct TownCyclist {
@@ -204,11 +220,48 @@ struct TownCar {
     var x: CGFloat
     var direction: CGFloat        // +1 right, -1 left
     var speed: CGFloat
+    var currentSpeed: CGFloat = 0
     var length: CGFloat
     var height: CGFloat
     var colorHue: CGFloat
     var isTaxi: Bool = false
+    var isPatrolCar: Bool = false
+    var isBraking: Bool = false
+    var dwellTimer: CGFloat = 0
+    var pickupPassengerID: UUID? = nil
     var isOffDuty: Bool = false
+}
+
+/// 3層目の遠景シルエット（遠くの高層ビル・鉄塔とゆっくり点滅する赤い航空障害灯）
+struct DistantLandmark {
+    let x: CGFloat
+    let width: CGFloat
+    let height: CGFloat
+    let isTower: Bool
+    let hasBeacon: Bool
+    let blinkPhase: CGFloat
+}
+
+/// 街の小さな信号機（赤で車・タクシーが減速停車＆ブレーキランプ点灯）
+enum TrafficLightPhase {
+    case green
+    case yellow
+    case red
+}
+
+struct TownTrafficLight {
+    let x: CGFloat
+    var phase: TrafficLightPhase
+    var timer: CGFloat
+}
+
+/// 深夜のラーメン屋台（ネオン街の夜〜深夜にふらっと現れる湯気＆のれん屋台）
+struct TownRamenStall {
+    let x: CGFloat
+    var fade: CGFloat = 0
+    var steamTimer: CGFloat = 0
+    var guestCount: Int = 2
+    var phase: CGFloat = CGFloat.random(in: 0...(2 * .pi))
 }
 
 struct TownTram {

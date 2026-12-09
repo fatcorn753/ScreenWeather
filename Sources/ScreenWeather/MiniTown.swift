@@ -19,6 +19,9 @@ final class MiniTownEngine {
     private(set) var ripples: [PuddleRipple] = []
     private(set) var neonSigns: [TownNeonSign] = []
     private(set) var touts: [TownTout] = []
+    private(set) var distantLandmarks: [DistantLandmark] = []
+    private(set) var trafficLights: [TownTrafficLight] = []
+    private(set) var ramenStalls: [TownRamenStall] = []
     private(set) var currentTheme: TownTheme = .residential
     private(set) var stalker = TownStalkerEvent()
     private(set) var chase = TownChaseEvent()
@@ -57,6 +60,20 @@ final class MiniTownEngine {
                 people[i].startledTimer = CGFloat.random(in: 1.2...2.6)
                 people[i].pauseTimer = 0
             }
+        }
+    }
+
+    /// 流れ星が落ちた瞬間、街を歩く人のうち1〜2人がふっと立ち止まって夜空を見上げる
+    func notifyMeteor() {
+        let candidates = people.indices.filter { idx in
+            let p = people[idx]
+            return p.groupSize == 1 && !p.isOffDuty && !p.isMergedIntoCouple
+                && !p.isRiding && !p.isInShop && !p.isEnteringShop && !p.isExitingShop
+                && p.chatPartnerID == nil && p.stopIndex == nil && p.flirtTargetID == nil
+                && !p.isShelteringRain && !p.isHailingTaxi && p.fade > 0.9
+        }.shuffled()
+        for idx in candidates.prefix(2) {
+            people[idx].stargazeTimer = CGFloat.random(in: 2.0...3.4)
         }
     }
 
@@ -261,10 +278,13 @@ final class MiniTownEngine {
             }
         }
 
-        // 3. Update walking pedestrians (24h rhythm + morning/evening rush)
+        // 3. Update walking pedestrians (24h rhythm + morning/evening rush + rain shelter + taxi hailing + stargazing)
         let profile = dayCycleProfile(for: settings.townTimeMode)
         let activePeopleLimit = max(2, Int(round(CGFloat(people.count) * profile.activePeopleRatio)))
         let wantsUmbrella = settings.weather.isRainy
+        let resolvedTime = resolvedMode(settings.townTimeMode)
+        // 雨宿りできる屋根スポット（お店オーニング・電停）
+        let shelterXs: [CGFloat] = buildings.compactMap { $0.hasShop ? ($0.x + $0.width * 0.5) : nil } + stops.map { $0.x }
         let weatherSpeedMult: CGFloat = {
             switch settings.weather {
             case .off, .sakura, .autumn, .fireflies, .meteor: return 0.85
@@ -302,6 +322,8 @@ final class MiniTownEngine {
             p.shopCooldown = max(0, p.shopCooldown - dt)
             p.phoneCooldown = max(0, p.phoneCooldown - dt)
             p.flirtCooldown = max(0, p.flirtCooldown - dt)
+            p.hailCooldown = max(0, p.hailCooldown - dt)
+            if p.stargazeTimer > 0 { p.stargazeTimer = max(0, p.stargazeTimer - dt) }
             if p.phoneTimer > 0 {
                 p.phoneTimer = max(0, p.phoneTimer - dt)
                 if wantsUmbrella || p.isInShop || p.isEnteringShop || p.isRiding || p.isBoarding || p.chatPartnerID != nil || p.isShoveling || p.isSweeping {
@@ -337,9 +359,15 @@ final class MiniTownEngine {
                 p.shelteredAmount = max(0.0, p.shelteredAmount - dt * 2.5)
             }
 
-            // Close own umbrella when sharing the mouse umbrella, or when not raining
-            let targetUmbrellaOpen: CGFloat = (wantsUmbrella && !underMouseUmbrella) ? 1.0 : 0.0
+            // Close own umbrella when sharing the mouse umbrella, when no own umbrella, or when not raining
+            let targetUmbrellaOpen: CGFloat = (wantsUmbrella && p.hasOwnUmbrella && !underMouseUmbrella) ? 1.0 : 0.0
             p.umbrellaOpen += (targetUmbrellaOpen - p.umbrellaOpen) * min(1, dt * 4.5)
+
+            // 雨宿り解除（雨が止んだ、またはユーザーがマウス傘を差し出してくれた！）
+            if !wantsUmbrella || underMouseUmbrella {
+                p.isShelteringRain = false
+                p.shelterTargetX = nil
+            }
 
             // Tilt umbrella slightly into the wind
             let targetTilt = settings.wind * 0.32 + p.direction * 0.06
@@ -357,15 +385,19 @@ final class MiniTownEngine {
                     p.isInShop = false
                     p.isExitingShop = true
                     if let bIdx = p.shopBuildingIndex, buildings.indices.contains(bIdx) {
-                        switch buildings[bIdx].shopKind {
-                        case .izakaya:
-                            // 居酒屋帰りは紙袋ではなくほんのり千鳥足
-                            p.tipsyTimer = CGFloat.random(in: 20...34)
-                        case .hotel:
-                            // ホテル帰りはそのまま静かに歩き出す
-                            break
-                        case .cafe, .bookstore, .laundromat:
-                            p.bagTimer = CGFloat.random(in: 24...42)
+                        if buildings[bIdx].isFamilyHouse {
+                            // 家族の家から出かけるときはそのまま普通に歩き出す
+                        } else {
+                            switch buildings[bIdx].shopKind {
+                            case .izakaya:
+                                // 居酒屋帰りは紙袋ではなくほんのり千鳥足
+                                p.tipsyTimer = CGFloat.random(in: 20...34)
+                            case .hotel:
+                                // ホテル帰りはそのまま静かに歩き出す
+                                break
+                            case .cafe, .bookstore, .laundromat:
+                                p.bagTimer = CGFloat.random(in: 24...42)
+                            }
                         }
                     }
                     p.direction = Bool.random() ? 1 : -1
@@ -375,12 +407,18 @@ final class MiniTownEngine {
                 p.standing = true
                 p.fade = max(0, p.fade - dt * 2.4)
                 if let bIdx = p.shopBuildingIndex, buildings.indices.contains(bIdx) {
-                    buildings[bIdx].shopDoorOpen = min(1, buildings[bIdx].shopDoorOpen + dt * 6.0)
+                    if buildings[bIdx].isFamilyHouse {
+                        buildings[bIdx].familyDoorOpen = min(1, buildings[bIdx].familyDoorOpen + dt * 6.0)
+                    } else {
+                        buildings[bIdx].shopDoorOpen = min(1, buildings[bIdx].shopDoorOpen + dt * 6.0)
+                    }
                 }
                 if p.fade <= 0 {
                     p.isEnteringShop = false
                     p.isInShop = true
-                    if let bIdx = p.shopBuildingIndex, buildings.indices.contains(bIdx), buildings[bIdx].shopKind == .hotel {
+                    if let bIdx = p.shopBuildingIndex, buildings.indices.contains(bIdx), buildings[bIdx].isFamilyHouse {
+                        p.shopTimer = CGFloat.random(in: 10.0...18.0)
+                    } else if let bIdx = p.shopBuildingIndex, buildings.indices.contains(bIdx), buildings[bIdx].shopKind == .hotel {
                         p.shopTimer = CGFloat.random(in: 12.5...17.5)
                         buildings[bIdx].shopCafePhase = 0
                         buildings[bIdx].hotelSceneVariant = Int.random(in: 0...2)
@@ -392,12 +430,39 @@ final class MiniTownEngine {
                 p.standing = true
                 p.fade = min(1, p.fade + dt * 2.4)
                 if let bIdx = p.shopBuildingIndex, buildings.indices.contains(bIdx) {
-                    buildings[bIdx].shopDoorOpen = min(1, buildings[bIdx].shopDoorOpen + dt * 6.0)
+                    if buildings[bIdx].isFamilyHouse {
+                        buildings[bIdx].familyDoorOpen = min(1, buildings[bIdx].familyDoorOpen + dt * 6.0)
+                    } else {
+                        buildings[bIdx].shopDoorOpen = min(1, buildings[bIdx].shopDoorOpen + dt * 6.0)
+                    }
                 }
                 if p.fade >= 1 {
                     p.isExitingShop = false
                     p.shopBuildingIndex = nil
+                    p.familyHouseIndex = nil
                 }
+            } else if p.isBoardingTaxi {
+                p.standing = true
+                p.fade = max(0, p.fade - dt * 2.5)
+                if p.fade <= 0 {
+                    p.isBoardingTaxi = false
+                    p.isHailingTaxi = false
+                    p.isOffDuty = true
+                    p.hailCooldown = CGFloat.random(in: 35...60)
+                }
+            } else if p.isHailingTaxi {
+                p.standing = true
+                p.hailTimer -= dt
+                if p.hailTimer <= 0 || currentTheme != .neon {
+                    p.isHailingTaxi = false
+                    p.hailCooldown = CGFloat.random(in: 24...42)
+                }
+            } else if p.stargazeTimer > 0 {
+                // 流れ星を見上げて一瞬足を止める
+                p.standing = true
+            } else if p.isShelteringRain {
+                // 雨宿り中（オーニングや電停の屋根の下で雨を見上げる）
+                p.standing = true
             } else if p.isRiding {
                 p.standing = true
             } else if p.isBoarding {
@@ -692,6 +757,60 @@ final class MiniTownEngine {
                 } else if p.sitBlend >= 0.2 {
                     p.standing = true
                 } else if p.buildingSnowmanID == nil && !p.isShoveling {
+                    // 傘を持たない人が雨に降られたら、最寄りの屋根（お店オーニング・電停）へ駆け込んで雨宿り！
+                    if wantsUmbrella && !p.hasOwnUmbrella && !underMouseUmbrella && p.groupSize == 1 && !p.isCouple {
+                        if p.shelterTargetX == nil, let nearest = shelterXs.min(by: { abs($0 - p.x) < abs($1 - p.x) }), abs(nearest - p.x) < 280 {
+                            p.shelterTargetX = nearest + CGFloat.random(in: -5...5)
+                        }
+                        if let sx = p.shelterTargetX {
+                            let dx = sx - p.x
+                            if abs(dx) <= 3.5 {
+                                p.isShelteringRain = true
+                                p.standing = true
+                            } else {
+                                p.direction = dx >= 0 ? 1 : -1
+                                let runSpd = p.baseSpeed * 1.48 * weatherSpeedMult
+                                p.x += p.direction * runSpd * dt
+                                p.walkPhase += dt * (runSpd * 0.30)
+                            }
+                            people[i] = p
+                            continue
+                        }
+                    }
+
+                    // 家族の家の玄関からの出入り（夕方・夜は帰宅、朝は玄関から出勤！）
+                    if p.groupSize == 1 && !p.isCouple && !p.hasDog && p.shopCooldown <= 0 && !wantsUmbrella,
+                       (resolvedTime == .evening || resolvedTime == .night || resolvedTime == .morning),
+                       let fIdx = buildings.indices.first(where: { idx in
+                           let b = buildings[idx]
+                           return b.isFamilyHouse && b.familyDoorCooldown <= 0
+                               && abs((b.x + b.familyDoorOffset) - p.x) < 4.5
+                       }),
+                       people.filter({ $0.shopBuildingIndex == fIdx }).count < 1,
+                       CGFloat.random(in: 0...1) < dt * 1.2 {
+                        p.shopBuildingIndex = fIdx
+                        p.familyHouseIndex = fIdx
+                        p.isEnteringShop = true
+                        p.x = buildings[fIdx].x + buildings[fIdx].familyDoorOffset
+                        buildings[fIdx].familyDoorCooldown = CGFloat.random(in: 22...36)
+                        p.standing = true
+                        people[i] = p
+                        continue
+                    }
+
+                    // ネオン街の夕方〜深夜：道端で手を挙げてタクシーを止める（同時に1人まで）
+                    if currentTheme == .neon && (resolvedTime == .evening || resolvedTime == .night || resolvedTime == .lateNight)
+                        && p.groupSize == 1 && !p.isCouple && !p.canFlirt && !p.hasDog && p.hailCooldown <= 0 && p.phoneTimer <= 0
+                        && !people.contains(where: { $0.isHailingTaxi || $0.isBoardingTaxi })
+                        && cars.contains(where: { $0.isTaxi && !$0.isOffDuty && $0.pickupPassengerID == nil && ($0.x - p.x) * $0.direction < -35 && ($0.x - p.x) * $0.direction > -240 })
+                        && CGFloat.random(in: 0...1) < dt * 0.25 {
+                        p.isHailingTaxi = true
+                        p.hailTimer = 10.5
+                        p.standing = true
+                        people[i] = p
+                        continue
+                    }
+
                     // ときどき歩きスマホを始める（同時に最大2人まで）
                     if p.groupSize == 1 && !p.isCouple && !p.hasDog && !wantsUmbrella && p.phoneTimer <= 0 && p.phoneCooldown <= 0
                         && p.bagTimer <= 0 && p.tipsyTimer <= 0 && p.startledTimer <= 0
@@ -838,10 +957,57 @@ final class MiniTownEngine {
             }
         }
 
-        // 4. Update cars & shop doors / cafe guests / family house animation
+        // 4. Update traffic lights, ramen stalls, cars (braking + taxi pickup), shop doors & family houses
+        for i in 0..<trafficLights.count {
+            trafficLights[i].timer -= dt
+            if trafficLights[i].timer <= 0 {
+                switch trafficLights[i].phase {
+                case .green:
+                    trafficLights[i].phase = .yellow
+                    trafficLights[i].timer = 2.2
+                case .yellow:
+                    trafficLights[i].phase = .red
+                    trafficLights[i].timer = 7.2
+                case .red:
+                    trafficLights[i].phase = .green
+                    trafficLights[i].timer = 11.5
+                }
+            }
+        }
+
+        // 深夜のラーメン屋台（ネオン街の夜〜深夜にふわっと現れ、湯気が立ち昇る）
+        let ramenActive = (currentTheme == .neon && (resolvedTime == .night || resolvedTime == .lateNight))
+        for i in 0..<ramenStalls.count {
+            ramenStalls[i].phase += dt
+            if ramenActive {
+                ramenStalls[i].fade = min(1, ramenStalls[i].fade + dt * 0.6)
+                ramenStalls[i].steamTimer -= dt
+                if ramenStalls[i].steamTimer <= 0 && smoke.count < 180 {
+                    ramenStalls[i].steamTimer = CGFloat.random(in: 0.45...0.85)
+                    smoke.append(SmokePuff(
+                        x: ramenStalls[i].x + CGFloat.random(in: -3.5...3.5),
+                        y: 15.5,
+                        vy: CGFloat.random(in: 7.5...11.5),
+                        age: 0,
+                        life: CGFloat.random(in: 2.2...3.4),
+                        radius: 1.4,
+                        peak: 0.28,
+                        seed: CGFloat.random(in: 0...(2 * .pi))
+                    ))
+                }
+            } else {
+                ramenStalls[i].fade = max(0, ramenStalls[i].fade - dt * 0.8)
+            }
+        }
+
         for i in 0..<buildings.count {
             if buildings[i].isFamilyHouse {
                 buildings[i].familyPhase += dt
+                buildings[i].familyDoorCooldown = max(0, buildings[i].familyDoorCooldown - dt)
+                let someoneAtFamilyDoor = people.contains { ($0.isEnteringShop || $0.isExitingShop) && $0.shopBuildingIndex == i }
+                if !someoneAtFamilyDoor {
+                    buildings[i].familyDoorOpen = max(0, buildings[i].familyDoorOpen - dt * 3.5)
+                }
             }
             guard buildings[i].hasShop else { continue }
             let someoneAtDoor = people.contains { ($0.isEnteringShop || $0.isExitingShop) && $0.shopBuildingIndex == i }
@@ -856,20 +1022,111 @@ final class MiniTownEngine {
             }
         }
 
+        // タクシーの手挙げ乗客マッチング
+        for pIdx in people.indices where people[pIdx].isHailingTaxi && !people[pIdx].isBoardingTaxi {
+            let pid = people[pIdx].id
+            let alreadyClaimed = cars.contains { $0.pickupPassengerID == pid }
+            if !alreadyClaimed {
+                if let cIdx = cars.indices.first(where: { idx in
+                    let c = cars[idx]
+                    guard c.isTaxi && !c.isOffDuty && c.pickupPassengerID == nil && c.dwellTimer <= 0 else { return false }
+                    let dist = (people[pIdx].x - c.x) * c.direction
+                    return dist > 28 && dist < 210
+                }) {
+                    cars[cIdx].pickupPassengerID = pid
+                }
+            }
+        }
+
         let activeCarLimit = max(1, Int(round(CGFloat(cars.count) * profile.activeCarRatio)))
         for i in 0..<cars.count {
             if cars[i].isOffDuty {
-                if i < activeCarLimit {
+                let patrolAllowed = !cars[i].isPatrolCar || (resolvedTime == .night || resolvedTime == .lateNight)
+                if i < activeCarLimit && patrolAllowed {
                     cars[i].isOffDuty = false
                     cars[i].x = cars[i].direction > 0 ? -80 : size.width + 80
+                    cars[i].currentSpeed = cars[i].speed
+                    cars[i].pickupPassengerID = nil
+                    cars[i].dwellTimer = 0
                 }
                 continue
             }
-            cars[i].x += cars[i].direction * cars[i].speed * dt
+
+            // タクシー乗降停車中
+            if cars[i].dwellTimer > 0 {
+                cars[i].dwellTimer -= dt
+                cars[i].currentSpeed = 0
+                cars[i].isBraking = true
+                if cars[i].dwellTimer <= 0 {
+                    cars[i].pickupPassengerID = nil
+                }
+                continue
+            }
+
+            var targetSpeed = cars[i].speed
+            var shouldBrake = false
+
+            // 1. 信号機の赤・黄で減速停車！
+            for light in trafficLights where light.phase == .red || light.phase == .yellow {
+                let d = (light.x - cars[i].x) * cars[i].direction
+                if d > 14 && d < 78 {
+                    let frac = max(0, (d - 16) / 62.0)
+                    targetSpeed = min(targetSpeed, cars[i].speed * frac * frac)
+                    if d < 22 { targetSpeed = 0 }
+                    shouldBrake = true
+                }
+            }
+
+            // 2. 前方の停車中車両の後ろで自然に減速停車
+            for j in 0..<cars.count where j != i && !cars[j].isOffDuty && cars[j].direction == cars[i].direction {
+                let d = (cars[j].x - cars[i].x) * cars[i].direction
+                if d > 0 && d < 56 && cars[j].currentSpeed < cars[i].currentSpeed {
+                    targetSpeed = min(targetSpeed, d < 36 ? 0 : cars[j].currentSpeed)
+                    shouldBrake = true
+                }
+            }
+
+            // 3. 手を挙げたお客さんのところへ減速停車して乗せる
+            if let pid = cars[i].pickupPassengerID {
+                if let pIdx = people.firstIndex(where: { $0.id == pid }), people[pIdx].isHailingTaxi {
+                    let d = (people[pIdx].x - cars[i].x) * cars[i].direction
+                    if d > -4 && d < 95 {
+                        if d <= 5.5 {
+                            targetSpeed = 0
+                            cars[i].currentSpeed = 0
+                            cars[i].dwellTimer = 1.65
+                            cars[i].isBraking = true
+                            people[pIdx].isBoardingTaxi = true
+                            continue
+                        } else {
+                            let frac = max(0.08, (d - 4) / 91.0)
+                            targetSpeed = min(targetSpeed, cars[i].speed * frac)
+                            shouldBrake = true
+                        }
+                    } else if d <= -4 {
+                        cars[i].pickupPassengerID = nil
+                    }
+                } else {
+                    cars[i].pickupPassengerID = nil
+                }
+            }
+
+            // 滑らかな加減速
+            let accelRate: CGFloat = targetSpeed < cars[i].currentSpeed ? 115.0 : 58.0
+            if cars[i].currentSpeed < targetSpeed {
+                cars[i].currentSpeed = min(targetSpeed, cars[i].currentSpeed + accelRate * dt)
+            } else {
+                cars[i].currentSpeed = max(targetSpeed, cars[i].currentSpeed - accelRate * dt)
+            }
+            cars[i].isBraking = shouldBrake || (cars[i].currentSpeed < 4.0)
+            cars[i].x += cars[i].direction * cars[i].currentSpeed * dt
+
             if cars[i].direction > 0 && cars[i].x > size.width + 90 {
-                if i >= activeCarLimit { cars[i].isOffDuty = true } else { cars[i].x = -90 }
+                let patrolAllowed = !cars[i].isPatrolCar || (resolvedTime == .night || resolvedTime == .lateNight)
+                if i >= activeCarLimit || !patrolAllowed { cars[i].isOffDuty = true } else { cars[i].x = -90 }
             } else if cars[i].direction < 0 && cars[i].x < -90 {
-                if i >= activeCarLimit { cars[i].isOffDuty = true } else { cars[i].x = size.width + 90 }
+                let patrolAllowed = !cars[i].isPatrolCar || (resolvedTime == .night || resolvedTime == .lateNight)
+                if i >= activeCarLimit || !patrolAllowed { cars[i].isOffDuty = true } else { cars[i].x = size.width + 90 }
             }
         }
 
@@ -1687,8 +1944,29 @@ final class MiniTownEngine {
         ripples.removeAll()
         neonSigns.removeAll()
         touts.removeAll()
+        distantLandmarks.removeAll()
+        trafficLights.removeAll()
+        ramenStalls.removeAll()
         tram = TownTram(x: -120, direction: 1, speed: 52, length: 68, height: 18, active: false, cooldown: 5.0)
         let isNeon = (currentTheme == .neon)
+
+        // 3rd far-distant horizon layer (gentle skyscrapers / slender radio towers with slow-blinking aviation beacons)
+        var dx: CGFloat = 20
+        var towerCounter = 0
+        while dx < width - 20 {
+            let isTower = (towerCounter % 4 == 1)
+            let w: CGFloat = isTower ? CGFloat.random(in: 12...18) : CGFloat.random(in: 52...96)
+            let h: CGFloat = isTower ? CGFloat.random(in: 102...128) : CGFloat.random(in: 72...112)
+            let hasBeacon = isTower || h > 100
+            distantLandmarks.append(DistantLandmark(
+                x: dx, width: w, height: h,
+                isTower: isTower,
+                hasBeacon: hasBeacon,
+                blinkPhase: CGFloat.random(in: 0...(2 * .pi))
+            ))
+            dx += w + CGFloat.random(in: 75...145)
+            towerCounter += 1
+        }
 
         // Background skyline layer (softer, slightly taller silhouettes)
         var x: CGFloat = -10
@@ -1817,6 +2095,7 @@ final class MiniTownEngine {
                 if let fIdx = chosenIdx {
                     buildings[fIdx].isFamilyHouse = true
                     buildings[fIdx].familyPhase = CGFloat.random(in: 0...(2 * .pi))
+                    buildings[fIdx].familyDoorOffset = buildings[fIdx].width * 0.5
                     buildings[fIdx].hasClothesline = false
                 }
             }
@@ -1928,6 +2207,41 @@ final class MiniTownEngine {
             lx += CGFloat.random(in: 160...235)
         }
 
+        // 小さな信号機（各スペースに1基目安、電停やお店のドアと重ならない位置に配置）
+        let signalCount = max(1, min(6, screenUnits))
+        let unitSpan = width / CGFloat(signalCount)
+        for sIdx in 0..<signalCount {
+            var tx = CGFloat(sIdx) * unitSpan + unitSpan * 0.62
+            for _ in 0..<5 {
+                var nudged = false
+                for stop in stops where abs(stop.x - tx) < 42 { tx += 46; nudged = true }
+                for b in buildings where (b.hasShop || b.isFamilyHouse) && abs((b.x + b.width * 0.5) - tx) < 34 { tx += 38; nudged = true }
+                if abs(streetClockX - tx) < 32 { tx += 36; nudged = true }
+                if !nudged { break }
+            }
+            tx = max(70, min(width - 70, tx))
+            let initPhase: TrafficLightPhase = (sIdx % 2 == 0) ? .green : .red
+            trafficLights.append(TownTrafficLight(x: tx, phase: initPhase, timer: CGFloat.random(in: 4.0...9.0)))
+        }
+
+        // 深夜のラーメン屋台（ネオン街の各スペースに1台、ホテルや酒場ドアから少し離して配置）
+        if isNeon {
+            let stallCount = max(1, min(4, screenUnits))
+            let stallSpan = width / CGFloat(stallCount)
+            for idx in 0..<stallCount {
+                var rx = CGFloat(idx) * stallSpan + stallSpan * 0.36
+                for _ in 0..<5 {
+                    var nudged = false
+                    for b in buildings where b.hasShop && abs((b.x + b.shopDoorOffset) - rx) < 36 { rx += 40; nudged = true }
+                    for sig in trafficLights where abs(sig.x - rx) < 34 { rx += 38; nudged = true }
+                    if abs(streetClockX - rx) < 34 { rx += 38; nudged = true }
+                    if !nudged { break }
+                }
+                rx = max(70, min(width - 70, rx))
+                ramenStalls.append(TownRamenStall(x: rx, guestCount: Int.random(in: 1...2)))
+            }
+        }
+
         // 雨の日の水たまり候補（ネオン街ではピンク・シアン・紫のネオン反射が付く）
         let puddleCount = max(2, min(16, (isNeon ? 3 : 2) * screenUnits + 1))
         let puddleNeonHues: [CGFloat] = [0.90, 0.52, 0.78, 0.96]
@@ -1981,6 +2295,9 @@ final class MiniTownEngine {
                 person.baseSpeed = CGFloat.random(in: 17...22)
             } else if idx == flirterIndex {
                 person.canFlirt = true
+            } else if CGFloat.random(in: 0...1) < 0.26 {
+                // 約4人に1人は傘を持っておらず、雨が降ると屋根へ雨宿りに駆け込む
+                person.hasOwnUmbrella = false
             }
             people.append(person)
         }
@@ -1998,20 +2315,24 @@ final class MiniTownEngine {
             }
         }
 
-        // Miniature cars along the bottom road (ネオン街は行灯付きのタクシーが中心)
+        // Miniature cars along the bottom road (ネオン街は行灯タクシー＋深夜の巡回パトカー1台)
         let carCount = isNeon ? max(4, min(14, Int(width / 280))) : max(3, min(12, Int(width / 340)))
         let carHues: [CGFloat] = [0.02, 0.58, 0.12, 0.35, 0.78]
         for idx in 0..<carCount {
             let dir: CGFloat = idx % 2 == 0 ? 1 : -1
-            let isTaxi = isNeon && (idx != carCount - 1)
+            let isPatrol = isNeon && (idx == carCount - 1)
+            let isTaxi = isNeon && !isPatrol && (idx != carCount - 2)
+            let spd = CGFloat.random(in: isPatrol ? 54...68 : (isTaxi ? 58...86 : 62...96))
             cars.append(TownCar(
                 x: CGFloat.random(in: 0...width),
                 direction: dir,
-                speed: CGFloat.random(in: isTaxi ? 58...86 : 62...96),
+                speed: spd,
+                currentSpeed: spd,
                 length: CGFloat.random(in: 24...30),
                 height: CGFloat.random(in: 9.5...11.5),
                 colorHue: isTaxi ? (idx % 2 == 0 ? 0.13 : 0.62) : carHues[idx % carHues.count],
-                isTaxi: isTaxi
+                isTaxi: isTaxi,
+                isPatrolCar: isPatrol
             ))
         }
 

@@ -30,6 +30,11 @@ extension MiniTownEngine {
         // 0. 時間連動の地平線グロー・太陽・月（現在の画面ビューポート幅に合わせて描画）
         drawSkyAndCelestial(hour: displayHour, weather: weather, viewportOffsetX: viewportOffsetX, viewportWidth: viewW, in: ctx, alpha: alpha)
 
+        // 0.5. 3層目の遠景シルエット＆ゆっくり点滅する赤い航空障害灯
+        if !distantLandmarks.isEmpty {
+            drawDistantSkyline(visMinX: visMinX, visMaxX: visMaxX, in: ctx, alpha: alpha, lighting: lighting)
+        }
+
         // 1〜4. 建物・煙突・木・街灯(静的レイヤー。モニターごとに自分のビューポート幅だけキャッシュ)
         var hasher = Hasher()
         hasher.combine(staticVersion)
@@ -129,15 +134,30 @@ extension MiniTownEngine {
             drawLeafPile(pile, in: ctx, alpha: alpha)
         }
         if puddleAmount > 0.03 {
+            drawWetRoadReflections(
+                viewportOffsetX: viewportOffsetX,
+                viewportWidth: viewW,
+                visMinX: visMinX,
+                visMaxX: visMaxX,
+                in: ctx,
+                alpha: alpha,
+                lighting: lighting
+            )
             drawPuddlesAndRipples(in: ctx, alpha: alpha, lighting: lighting)
         }
 
-        // 4.5. 路面電車の電停 & 街角のポール時計
-        for stop in stops {
+        // 4.5. 路面電車の電停 & 街角のポール時計 & 小さな信号機 & 深夜のラーメン屋台
+        for stop in stops where stop.x >= visMinX && stop.x <= visMaxX {
             drawTramStop(stop, in: ctx, alpha: alpha, lighting: lighting)
         }
-        if streetClockX > 20 {
+        if streetClockX > 20 && streetClockX >= visMinX && streetClockX <= visMaxX {
             drawStreetClock(at: streetClockX, timeMode: timeMode, in: ctx, alpha: alpha, lighting: lighting)
+        }
+        for signal in trafficLights where signal.x >= visMinX && signal.x <= visMaxX {
+            drawTrafficLight(signal, in: ctx, alpha: alpha, lighting: lighting)
+        }
+        for stall in ramenStalls where stall.fade > 0.02 && stall.x >= visMinX && stall.x <= visMaxX {
+            drawRamenStall(stall, in: ctx, alpha: alpha * stall.fade, lighting: lighting)
         }
 
         // 5. Occasional tram
@@ -404,26 +424,58 @@ extension MiniTownEngine {
             ctx.restoreGState()
         }
 
-        // Car body
-        let bodyColor = NSColor(calibratedHue: car.colorHue, saturation: 0.35, brightness: 0.28, alpha: alpha * 0.94)
-        ctx.setFillColor(bodyColor.cgColor)
+        // Car body (パトカーは白黒ツートンカラー)
         let lowerRect = CGRect(x: left, y: baseY, width: w, height: h * 0.58)
-        ctx.addPath(CGPath(roundedRect: lowerRect, cornerWidth: 2.2, cornerHeight: 2.2, transform: nil))
-        ctx.fillPath()
-
-        // Cabin top
         let cabinW = w * 0.54
         let cabinX = car.x - cabinW * 0.5 - car.direction * 1.2
         let cabinRect = CGRect(x: cabinX, y: baseY + h * 0.48, width: cabinW, height: h * 0.48)
-        ctx.addPath(CGPath(roundedRect: cabinRect, cornerWidth: 2.5, cornerHeight: 2.5, transform: nil))
-        ctx.fillPath()
+
+        if car.isPatrolCar {
+            // 白黒ツートンの日本のパトカーシルエット
+            ctx.setFillColor(NSColor(calibratedWhite: 0.14, alpha: alpha * 0.96).cgColor)
+            ctx.addPath(CGPath(roundedRect: lowerRect, cornerWidth: 2.2, cornerHeight: 2.2, transform: nil))
+            ctx.fillPath()
+
+            ctx.setFillColor(NSColor(calibratedWhite: 0.92, alpha: alpha * 0.94).cgColor)
+            ctx.fill(CGRect(x: left + 1.5, y: baseY + h * 0.30, width: w - 3.0, height: h * 0.28))
+            ctx.addPath(CGPath(roundedRect: cabinRect, cornerWidth: 2.5, cornerHeight: 2.5, transform: nil))
+            ctx.fillPath()
+        } else {
+            let bodyColor = NSColor(calibratedHue: car.colorHue, saturation: 0.35, brightness: 0.28, alpha: alpha * 0.94)
+            ctx.setFillColor(bodyColor.cgColor)
+            ctx.addPath(CGPath(roundedRect: lowerRect, cornerWidth: 2.2, cornerHeight: 2.2, transform: nil))
+            ctx.fillPath()
+
+            ctx.addPath(CGPath(roundedRect: cabinRect, cornerWidth: 2.5, cornerHeight: 2.5, transform: nil))
+            ctx.fillPath()
+        }
 
         // Cabin window glow
-        ctx.setFillColor(NSColor(calibratedRed: 0.85, green: 0.92, blue: 1.0, alpha: 0.35 * alpha).cgColor)
+        ctx.setFillColor(NSColor(calibratedRed: 0.85, green: 0.92, blue: 1.0, alpha: (car.isPatrolCar ? 0.55 : 0.35) * alpha).cgColor)
         ctx.fill(CGRect(x: cabinX + 2.0, y: baseY + h * 0.56, width: cabinW - 4.0, height: h * 0.3))
 
-        // タクシーの行灯（屋根の上の小さな光るサイン）
-        if car.isTaxi {
+        // パトカーの赤色灯（くるくる点滅する赤い光暈）
+        if car.isPatrolCar {
+            let barX = cabinX + cabinW * 0.5
+            let barY = baseY + h * 0.96
+            let pulse = 0.35 + 0.65 * abs(sin(clock * 8.5))
+            if let rGrad = CGGradient(
+                colorsSpace: CGColorSpaceCreateDeviceRGB(),
+                colors: [
+                    NSColor(calibratedRed: 1.0, green: 0.14, blue: 0.18, alpha: 0.62 * pulse * alpha).cgColor,
+                    NSColor(calibratedRed: 1.0, green: 0.10, blue: 0.14, alpha: 0.18 * pulse * alpha).cgColor,
+                    NSColor(calibratedRed: 1.0, green: 0.10, blue: 0.14, alpha: 0).cgColor
+                ] as CFArray,
+                locations: [0.0, 0.45, 1.0]
+            ) {
+                let c = CGPoint(x: barX, y: barY + 1.2)
+                ctx.drawRadialGradient(rGrad, startCenter: c, startRadius: 0.5, endCenter: c, endRadius: 15.0, options: [])
+            }
+            ctx.setFillColor(NSColor(calibratedRed: 1.0, green: 0.18, blue: 0.22, alpha: (0.75 + 0.25 * pulse) * alpha).cgColor)
+            ctx.addPath(CGPath(roundedRect: CGRect(x: barX - 2.6, y: barY, width: 5.2, height: 2.1), cornerWidth: 0.8, cornerHeight: 0.8, transform: nil))
+            ctx.fillPath()
+        } else if car.isTaxi {
+            // タクシーの行灯（屋根の上の小さな光るサイン）
             let lanternX = cabinX + cabinW * 0.5
             let lanternY = baseY + h * 0.96
             let glow = max(0.35, lighting.headlightAlpha)
@@ -449,11 +501,26 @@ extension MiniTownEngine {
         ctx.fillEllipse(in: CGRect(x: left + 3.5, y: baseY - 2.0, width: 4.5, height: 4.5))
         ctx.fillEllipse(in: CGRect(x: left + w - 8.0, y: baseY - 2.0, width: 4.5, height: 4.5))
 
-        // Headlight & tail light dots
+        // Headlight & tail / brake light dots (赤信号や乗降停車中はブレーキランプがくっきり赤く光る！)
         if lighting.headlightAlpha > 0.05 {
             ctx.setFillColor(NSColor(calibratedRed: 1.0, green: 0.98, blue: 0.82, alpha: 0.95 * alpha * lighting.headlightAlpha).cgColor)
             ctx.fillEllipse(in: CGRect(x: frontX - 1.5, y: baseY + h * 0.32, width: 3.0, height: 2.4))
-
+        }
+        if car.isBraking {
+            let brakeCenter = CGPoint(x: rearX, y: baseY + h * 0.42)
+            if let bGrad = CGGradient(
+                colorsSpace: CGColorSpaceCreateDeviceRGB(),
+                colors: [
+                    NSColor(calibratedRed: 1.0, green: 0.14, blue: 0.14, alpha: 0.55 * alpha).cgColor,
+                    NSColor(calibratedRed: 1.0, green: 0.10, blue: 0.10, alpha: 0).cgColor
+                ] as CFArray,
+                locations: [0, 1]
+            ) {
+                ctx.drawRadialGradient(bGrad, startCenter: brakeCenter, startRadius: 0.5, endCenter: brakeCenter, endRadius: 8.5, options: [])
+            }
+            ctx.setFillColor(NSColor(calibratedRed: 1.0, green: 0.18, blue: 0.16, alpha: 0.98 * alpha).cgColor)
+            ctx.fillEllipse(in: CGRect(x: rearX - 1.7, y: baseY + h * 0.30, width: 3.4, height: 2.8))
+        } else if lighting.headlightAlpha > 0.05 {
             ctx.setFillColor(NSColor(calibratedRed: 1.0, green: 0.22, blue: 0.18, alpha: 0.9 * alpha * lighting.headlightAlpha).cgColor)
             ctx.fillEllipse(in: CGRect(x: rearX - 1.3, y: baseY + h * 0.32, width: 2.6, height: 2.2))
         }
@@ -571,20 +638,23 @@ extension MiniTownEngine {
 
         let usingPhone = p.phoneTimer > 0 && !p.isShoveling && !p.isSweeping && p.buildingSnowmanID == nil && !chatting && sit < 0.1
         let flirting = p.flirtTargetID != nil
+        let stargazing = p.stargazeTimer > 0
         // Slight lean forward in snow/blizzard or when shoveling
         let shovelLean: CGFloat = p.isShoveling ? p.direction * (1.8 + cos(p.shovelPhase) * 1.4) : 0
         var leanX: CGFloat = p.isShoveling ? shovelLean : (weather.isSnowy ? p.direction * 1.6 : 0)
         if usingPhone { leanX += p.direction * 0.85 }
         if flirting { leanX += p.direction * (0.9 + max(0, sin(clock * 6.0)) * 0.9) }
+        if stargazing { leanX -= p.direction * 0.85 }
+        if p.isShelteringRain { leanX += p.direction * 0.45 }
         if p.isSweeping { leanX = p.direction * (1.3 + sin(p.sweepPhase) * 1.0) }
         if p.tipsyTimer > 0 && !still { leanX += sin(p.walkPhase * 0.65) * 2.0 }
         leanX += p.direction * (nod * 0.9 + bowT * 2.4)
-        if still && !chatting && !p.isShoveling { leanX += sin(p.idlePhase) * 0.3 }
+        if still && !chatting && !p.isShoveling && !stargazing { leanX += sin(p.idlePhase) * 0.3 }
         leanX += sit * sin(p.idlePhase) * 0.5
 
         let hipY = baseY + h * 0.40 * (1 - 0.55 * sit) + bob
-        let shoulderY = baseY + h * (0.76 - 0.20 * sit) + bob - bowT * 0.8
-        let headY = baseY + h * (0.90 - 0.22 * sit) + bob - nod * 0.9 - bowT * 1.6 - (usingPhone ? 0.65 : 0)
+        let shoulderY = baseY + h * (0.76 - 0.20 * sit) + bob - bowT * 0.8 - (p.isShelteringRain ? 0.5 : 0)
+        let headY = baseY + h * (0.90 - 0.22 * sit) + bob - nod * 0.9 - bowT * 1.6 - (usingPhone ? 0.65 : 0) + (stargazing ? 0.55 : 0) - (p.isShelteringRain ? 0.5 : 0)
 
         // Legs (slightly lifted shade so dark backgrounds don't swallow silhouettes at night)
         ctx.setStrokeColor(NSColor(calibratedRed: 0.22, green: 0.25, blue: 0.34, alpha: alpha * 0.95).cgColor)
@@ -661,6 +731,17 @@ extension MiniTownEngine {
             // 小さな黒サングラス
             ctx.setFillColor(NSColor(calibratedWhite: 0.06, alpha: alpha * 0.95).cgColor)
             ctx.fill(CGRect(x: hx + (p.direction > 0 ? 0.1 : -2.2), y: headY - 0.4, width: 2.1, height: 1.0))
+        }
+
+        // タクシーを呼ぶために片手を高く挙げる仕草
+        if p.isHailingTaxi {
+            let wave = sin(clock * 6.5) * 0.8
+            ctx.setStrokeColor(NSColor(calibratedRed: 0.23, green: 0.26, blue: 0.36, alpha: alpha * 0.96).cgColor)
+            ctx.setLineWidth(1.35)
+            ctx.beginPath()
+            ctx.move(to: CGPoint(x: baseX + leanX + p.direction * 1.0, y: shoulderY - 0.5))
+            ctx.addLine(to: CGPoint(x: baseX + leanX + p.direction * (3.2 + wave * 0.5), y: headY + 4.4 + wave * 0.4))
+            ctx.strokePath()
         }
 
         // 明るい時間〜夜まで、背景に埋もれない繊細な輪郭リムを入れる
@@ -2737,6 +2818,22 @@ extension MiniTownEngine {
         drawBathroomShowerRoom(rect: bathRect, hour: hour, phase: phase, in: ctx, alpha: alpha, lighting: lighting)
         drawStudyDeskRoom(rect: studyRect, hour: hour, phase: phase, in: ctx, alpha: alpha, lighting: lighting)
 
+        // 1階中央の小さな玄関ドア（朝・夕方に住人が出入りするとき温かな光が漏れる）
+        let doorX = b.x + b.familyDoorOffset
+        let doorW: CGFloat = 5.2
+        let doorH: CGFloat = 9.2
+        let doorRect = CGRect(x: doorX - doorW * 0.5, y: 0.5, width: doorW, height: doorH)
+        ctx.setFillColor(NSColor(calibratedRed: 0.22, green: 0.16, blue: 0.13, alpha: alpha * 0.94).cgColor)
+        ctx.fill(doorRect)
+        if b.familyDoorOpen > 0.04 {
+            let openW = (doorW - 1.0) * b.familyDoorOpen
+            ctx.setFillColor(NSColor(calibratedRed: 1.0, green: 0.86, blue: 0.54, alpha: (0.65 + 0.30 * b.familyDoorOpen) * alpha).cgColor)
+            ctx.fill(CGRect(x: doorRect.minX + 0.5, y: 0.8, width: openW, height: doorH - 0.8))
+        }
+        ctx.setStrokeColor(NSColor(calibratedRed: 0.34, green: 0.27, blue: 0.22, alpha: alpha * 0.7).cgColor)
+        ctx.setLineWidth(0.6)
+        ctx.stroke(doorRect)
+
         ctx.restoreGState()
     }
 
@@ -3686,6 +3783,343 @@ extension MiniTownEngine {
         ctx.setFillColor(NSColor(calibratedRed: 0.92, green: 0.94, blue: 0.98, alpha: alpha * 0.90).cgColor)
         ctx.fill(CGRect(x: -1.1, y: -1.5, width: 2.2, height: 3.0))
         ctx.restoreGState()
+
+        ctx.restoreGState()
+    }
+
+    // MARK: - 映画的ディテール（3層目遠景＆航空障害灯・濡れた路面の反射帯・信号機・深夜のラーメン屋台）
+
+    /// 3層目の遠景シルエット（遠くの高層ビル・鉄塔と、夕方〜夜にゆっくり点滅する赤い航空障害灯）
+    private func drawDistantSkyline(
+        visMinX: CGFloat,
+        visMaxX: CGFloat,
+        in ctx: CGContext,
+        alpha: CGFloat,
+        lighting: TownLighting
+    ) {
+        ctx.saveGState()
+        let silColor = NSColor(
+            calibratedRed: min(0.56, lighting.buildingTintR * 0.85 + 0.08),
+            green: min(0.58, lighting.buildingTintG * 0.85 + 0.09),
+            blue: min(0.66, lighting.buildingTintB * 0.85 + 0.14),
+            alpha: alpha * 0.24
+        ).cgColor
+
+        for lm in distantLandmarks where lm.x + lm.width >= visMinX && lm.x <= visMaxX {
+            ctx.setFillColor(silColor)
+            if lm.isTower {
+                // 細身の遠景鉄塔シルエット
+                let mid = lm.x + lm.width * 0.5
+                let path = CGMutablePath()
+                path.move(to: CGPoint(x: lm.x, y: 0))
+                path.addLine(to: CGPoint(x: mid - 1.5, y: lm.height))
+                path.addLine(to: CGPoint(x: mid + 1.5, y: lm.height))
+                path.addLine(to: CGPoint(x: lm.x + lm.width, y: 0))
+                path.closeSubpath()
+                ctx.addPath(path)
+                ctx.fillPath()
+            } else {
+                ctx.fill(CGRect(x: lm.x, y: 0, width: lm.width, height: lm.height))
+            }
+
+            // 夕方〜深夜にゆっくり明滅する赤い航空障害灯
+            if lm.hasBeacon && lighting.lampGlowAlpha > 0.22 {
+                let pulse = 0.20 + 0.80 * max(0, sin(clock * 1.45 + lm.blinkPhase))
+                let bx = lm.x + lm.width * 0.5
+                let by = lm.height + 1.0
+                let beaconAlpha = pulse * lighting.lampGlowAlpha * alpha
+                if let bGrad = CGGradient(
+                    colorsSpace: CGColorSpaceCreateDeviceRGB(),
+                    colors: [
+                        NSColor(calibratedRed: 1.0, green: 0.18, blue: 0.22, alpha: 0.42 * beaconAlpha).cgColor,
+                        NSColor(calibratedRed: 1.0, green: 0.14, blue: 0.18, alpha: 0).cgColor
+                    ] as CFArray,
+                    locations: [0, 1]
+                ) {
+                    ctx.drawRadialGradient(bGrad, startCenter: CGPoint(x: bx, y: by), startRadius: 0.3, endCenter: CGPoint(x: bx, y: by), endRadius: 5.5, options: [])
+                }
+                ctx.setFillColor(NSColor(calibratedRed: 1.0, green: 0.26, blue: 0.28, alpha: 0.90 * beaconAlpha).cgColor)
+                ctx.fillEllipse(in: CGRect(x: bx - 1.0, y: by - 1.0, width: 2.0, height: 2.0))
+            }
+        }
+        ctx.restoreGState()
+    }
+
+    /// 雨の日の濡れたアスファルト反射帯（街灯・ネオン看板・店舗・信号・車の光を地面へ縦ににじませる）
+    private func drawWetRoadReflections(
+        viewportOffsetX: CGFloat,
+        viewportWidth: CGFloat,
+        visMinX: CGFloat,
+        visMaxX: CGFloat,
+        in ctx: CGContext,
+        alpha: CGFloat,
+        lighting: TownLighting
+    ) {
+        let wet = puddleAmount * alpha
+        guard wet > 0.03 else { return }
+
+        ctx.saveGState()
+
+        // 濡れた歩道・車道のほのかな鏡面ベース
+        ctx.setFillColor(NSColor(calibratedRed: 0.10, green: 0.14, blue: 0.22, alpha: 0.22 * wet).cgColor)
+        ctx.fill(CGRect(x: viewportOffsetX, y: 0, width: viewportWidth, height: 4.0))
+
+        let glowFactor = max(0.20, lighting.lampGlowAlpha)
+        func drawShimmer(x: CGFloat, width w: CGFloat, color: NSColor, strength: CGFloat) {
+            let sAlpha = strength * wet
+            guard sAlpha > 0.02 else { return }
+            let shimmer = 0.85 + 0.15 * sin(clock * 3.8 + x * 0.15)
+            ctx.setFillColor(color.withAlphaComponent(sAlpha * shimmer).cgColor)
+            ctx.fillEllipse(in: CGRect(x: x - w * 0.5, y: 0.2, width: w, height: 3.2))
+            ctx.setFillColor(color.withAlphaComponent(sAlpha * 0.55 * shimmer).cgColor)
+            ctx.fill(CGRect(x: x - w * 0.28, y: 0.0, width: w * 0.56, height: 2.0))
+        }
+
+        // 街灯の温かい反射
+        if lighting.lampGlowAlpha > 0.15 {
+            let lampCol = NSColor(calibratedRed: 1.0, green: 0.84, blue: 0.48, alpha: 1.0)
+            for lamp in lamps where lamp.x >= visMinX && lamp.x <= visMaxX {
+                drawShimmer(x: lamp.x, width: 16.0, color: lampCol, strength: 0.26 * glowFactor)
+            }
+        }
+
+        // ネオン看板のカラフルな縦にじみ反射
+        if currentTheme == .neon && lighting.lampGlowAlpha > 0.18 {
+            for sign in neonSigns where sign.x >= visMinX && sign.x <= visMaxX {
+                let col = NSColor(calibratedHue: sign.hue, saturation: 0.88, brightness: 1.0, alpha: 1.0)
+                drawShimmer(x: sign.x, width: 18.0, color: col, strength: 0.28 * glowFactor)
+            }
+        }
+
+        // お店の軒先反射
+        for b in buildings where b.depthLayer == 1 && b.hasShop && b.x + b.width >= visMinX && b.x <= visMaxX {
+            let cx = b.x + b.width * 0.5
+            switch b.shopKind {
+            case .hotel:
+                if lighting.lampGlowAlpha > 0.18 {
+                    let col = NSColor(calibratedHue: b.shopAwningHue, saturation: 0.85, brightness: 1.0, alpha: 1.0)
+                    drawShimmer(x: b.x + b.shopDoorOffset, width: 22.0, color: col, strength: 0.32 * glowFactor)
+                }
+            case .izakaya:
+                if lighting.lampGlowAlpha > 0.2 {
+                    drawShimmer(x: cx, width: 22.0, color: NSColor(calibratedRed: 1.0, green: 0.44, blue: 0.24, alpha: 1.0), strength: 0.26 * glowFactor)
+                }
+            case .laundromat:
+                drawShimmer(x: cx, width: 24.0, color: NSColor(calibratedRed: 0.68, green: 0.90, blue: 1.0, alpha: 1.0), strength: 0.22 * max(0.4, glowFactor))
+            case .cafe, .bookstore:
+                if lighting.lampGlowAlpha > 0.18 {
+                    drawShimmer(x: cx, width: 22.0, color: NSColor(calibratedRed: 1.0, green: 0.82, blue: 0.46, alpha: 1.0), strength: 0.24 * glowFactor)
+                }
+            }
+        }
+
+        // 信号機の赤・青反射
+        for sig in trafficLights where sig.x >= visMinX && sig.x <= visMaxX {
+            let col: NSColor = {
+                switch sig.phase {
+                case .green:  return NSColor(calibratedRed: 0.18, green: 0.92, blue: 0.62, alpha: 1.0)
+                case .yellow: return NSColor(calibratedRed: 1.0, green: 0.82, blue: 0.22, alpha: 1.0)
+                case .red:    return NSColor(calibratedRed: 1.0, green: 0.22, blue: 0.24, alpha: 1.0)
+                }
+            }()
+            drawShimmer(x: sig.x, width: 13.0, color: col, strength: 0.26 * max(0.45, glowFactor))
+        }
+
+        // ラーメン屋台の赤提灯反射
+        for stall in ramenStalls where stall.fade > 0.05 && stall.x >= visMinX && stall.x <= visMaxX {
+            drawShimmer(x: stall.x, width: 24.0, color: NSColor(calibratedRed: 1.0, green: 0.42, blue: 0.22, alpha: 1.0), strength: 0.28 * stall.fade)
+        }
+
+        // 車のブレーキランプ＆パトカー赤色灯の路面反射
+        for car in cars where !car.isOffDuty && car.x >= visMinX && car.x <= visMaxX {
+            if car.isPatrolCar {
+                let pulse = 0.4 + 0.6 * abs(sin(clock * 8.5))
+                drawShimmer(x: car.x, width: 28.0, color: NSColor(calibratedRed: 1.0, green: 0.16, blue: 0.20, alpha: 1.0), strength: 0.34 * pulse)
+            }
+            if car.isBraking {
+                let rearX = car.direction > 0 ? (car.x - car.length * 0.5) : (car.x + car.length * 0.5)
+                drawShimmer(x: rearX, width: 14.0, color: NSColor(calibratedRed: 1.0, green: 0.16, blue: 0.16, alpha: 1.0), strength: 0.32)
+            }
+        }
+
+        ctx.restoreGState()
+    }
+
+    /// 街角の小さな信号機
+    private func drawTrafficLight(_ sig: TownTrafficLight, in ctx: CGContext, alpha: CGFloat, lighting: TownLighting) {
+        let x = sig.x
+        let poleH: CGFloat = 29.0
+        ctx.saveGState()
+        ctx.setLineCap(.round)
+
+        // ポール
+        ctx.setStrokeColor(NSColor(calibratedRed: 0.22, green: 0.25, blue: 0.32, alpha: alpha * 0.92).cgColor)
+        ctx.setLineWidth(1.5)
+        ctx.beginPath()
+        ctx.move(to: CGPoint(x: x, y: 0))
+        ctx.addLine(to: CGPoint(x: x, y: poleH))
+        ctx.strokePath()
+
+        // 縦型信号灯器ボックス
+        let boxRect = CGRect(x: x - 2.1, y: poleH - 1.0, width: 4.2, height: 9.6)
+        ctx.setFillColor(NSColor(calibratedRed: 0.12, green: 0.14, blue: 0.18, alpha: alpha * 0.96).cgColor)
+        ctx.addPath(CGPath(roundedRect: boxRect, cornerWidth: 1.0, cornerHeight: 1.0, transform: nil))
+        ctx.fillPath()
+
+        let redC = CGPoint(x: x, y: boxRect.maxY - 2.0)
+        let yelC = CGPoint(x: x, y: boxRect.midY)
+        let grnC = CGPoint(x: x, y: boxRect.minY + 2.0)
+
+        let activeC: CGPoint
+        let activeCol: NSColor
+        switch sig.phase {
+        case .red:
+            activeC = redC
+            activeCol = NSColor(calibratedRed: 1.0, green: 0.24, blue: 0.24, alpha: 1.0)
+        case .yellow:
+            activeC = yelC
+            activeCol = NSColor(calibratedRed: 1.0, green: 0.84, blue: 0.22, alpha: 1.0)
+        case .green:
+            activeC = grnC
+            activeCol = NSColor(calibratedRed: 0.18, green: 0.92, blue: 0.64, alpha: 1.0)
+        }
+
+        // 点灯レンズの小さな光暈
+        let glowStrength = 0.45 + 0.55 * lighting.lampGlowAlpha
+        if let grad = CGGradient(
+            colorsSpace: CGColorSpaceCreateDeviceRGB(),
+            colors: [
+                activeCol.withAlphaComponent(0.45 * glowStrength * alpha).cgColor,
+                activeCol.withAlphaComponent(0).cgColor
+            ] as CFArray,
+            locations: [0, 1]
+        ) {
+            ctx.drawRadialGradient(grad, startCenter: activeC, startRadius: 0.4, endCenter: activeC, endRadius: 9.0, options: [])
+        }
+
+        // 3つのレンズ
+        let lenses: [(CGPoint, TrafficLightPhase, NSColor)] = [
+            (redC, .red, NSColor(calibratedRed: 1.0, green: 0.28, blue: 0.28, alpha: 1.0)),
+            (yelC, .yellow, NSColor(calibratedRed: 1.0, green: 0.86, blue: 0.26, alpha: 1.0)),
+            (grnC, .green, NSColor(calibratedRed: 0.22, green: 0.94, blue: 0.66, alpha: 1.0))
+        ]
+        for (pt, ph, col) in lenses {
+            let on = (sig.phase == ph)
+            ctx.setFillColor(col.withAlphaComponent((on ? 0.98 : 0.18) * alpha).cgColor)
+            ctx.fillEllipse(in: CGRect(x: pt.x - 1.05, y: pt.y - 1.05, width: 2.1, height: 2.1))
+        }
+
+        ctx.restoreGState()
+    }
+
+    /// 深夜のラーメン屋台（木の屋台・揺れる赤のれん・赤提灯・店主＆丸椅子で麺をすする客）
+    private func drawRamenStall(_ stall: TownRamenStall, in ctx: CGContext, alpha: CGFloat, lighting: TownLighting) {
+        let cx = stall.x
+        let w: CGFloat = 24.0
+        let left = cx - w * 0.5
+        ctx.saveGState()
+        ctx.setLineCap(.round)
+        ctx.setLineJoin(.round)
+
+        // 屋台まわりの温かいオレンジ色の灯り
+        if let grad = CGGradient(
+            colorsSpace: CGColorSpaceCreateDeviceRGB(),
+            colors: [
+                NSColor(calibratedRed: 1.0, green: 0.72, blue: 0.34, alpha: 0.34 * alpha).cgColor,
+                NSColor(calibratedRed: 1.0, green: 0.60, blue: 0.24, alpha: 0.08 * alpha).cgColor,
+                NSColor(calibratedRed: 1.0, green: 0.56, blue: 0.20, alpha: 0).cgColor
+            ] as CFArray,
+            locations: [0.0, 0.5, 1.0]
+        ) {
+            ctx.drawRadialGradient(grad, startCenter: CGPoint(x: cx, y: 10.0), startRadius: 2.0, endCenter: CGPoint(x: cx, y: 10.0), endRadius: 24.0, options: [])
+        }
+
+        // 屋台内の温かい光背景
+        ctx.setFillColor(NSColor(calibratedRed: 1.0, green: 0.80, blue: 0.44, alpha: 0.62 * alpha).cgColor)
+        ctx.fill(CGRect(x: left + 1.5, y: 6.5, width: w - 3.0, height: 8.5))
+
+        // 店主シルエット（カウンター奥で湯切りっぽく動く）
+        let chefBob = sin(stall.phase * 2.2) * 0.5
+        ctx.setFillColor(NSColor(calibratedRed: 0.20, green: 0.13, blue: 0.10, alpha: 0.82 * alpha).cgColor)
+        ctx.fill(CGRect(x: cx - 1.6, y: 6.5, width: 3.2, height: 4.5))
+        ctx.fillEllipse(in: CGRect(x: cx - 1.45, y: 11.1 + chefBob * 0.4, width: 2.9, height: 2.9))
+        // 店主の白い鉢巻
+        ctx.setFillColor(NSColor(calibratedWhite: 0.96, alpha: 0.9 * alpha).cgColor)
+        ctx.fill(CGRect(x: cx - 1.4, y: 12.6 + chefBob * 0.4, width: 2.8, height: 0.65))
+
+        // 屋台の木製カウンター＆車輪
+        ctx.setFillColor(NSColor(calibratedRed: 0.36, green: 0.22, blue: 0.14, alpha: 0.96 * alpha).cgColor)
+        ctx.fill(CGRect(x: left + 1.0, y: 2.2, width: w - 2.0, height: 5.2))
+        ctx.setFillColor(NSColor(calibratedRed: 0.48, green: 0.32, blue: 0.20, alpha: 0.96 * alpha).cgColor)
+        ctx.fill(CGRect(x: left, y: 7.0, width: w, height: 1.2))
+        // 屋台の車輪
+        ctx.setStrokeColor(NSColor(calibratedWhite: 0.16, alpha: 0.92 * alpha).cgColor)
+        ctx.setLineWidth(1.0)
+        ctx.strokeEllipse(in: CGRect(x: left + 2.5, y: 0.2, width: 4.2, height: 4.2))
+        ctx.strokeEllipse(in: CGRect(x: left + w - 6.7, y: 0.2, width: 4.2, height: 4.2))
+
+        // 左右の柱＆屋根
+        ctx.setStrokeColor(NSColor(calibratedRed: 0.28, green: 0.18, blue: 0.12, alpha: 0.95 * alpha).cgColor)
+        ctx.setLineWidth(1.2)
+        ctx.beginPath()
+        ctx.move(to: CGPoint(x: left + 1.4, y: 7.4))
+        ctx.addLine(to: CGPoint(x: left + 1.4, y: 15.6))
+        ctx.move(to: CGPoint(x: left + w - 1.4, y: 7.4))
+        ctx.addLine(to: CGPoint(x: left + w - 1.4, y: 15.6))
+        ctx.strokePath()
+
+        let roof = CGMutablePath()
+        roof.move(to: CGPoint(x: left - 1.8, y: 15.2))
+        roof.addLine(to: CGPoint(x: left + w + 1.8, y: 15.2))
+        roof.addLine(to: CGPoint(x: left + w + 0.6, y: 17.8))
+        roof.addLine(to: CGPoint(x: left - 0.6, y: 17.8))
+        roof.closeSubpath()
+        ctx.addPath(roof)
+        ctx.setFillColor(NSColor(calibratedRed: 0.22, green: 0.15, blue: 0.12, alpha: 0.96 * alpha).cgColor)
+        ctx.fillPath()
+
+        // 風で揺れる赤い3分割のれん
+        let sway = sin(clock * 2.5 + stall.phase) * 0.65 + windNow * 1.4
+        let flaps = 3
+        let flapW = (w - 3.6) / CGFloat(flaps)
+        ctx.setFillColor(NSColor(calibratedRed: 0.78, green: 0.18, blue: 0.16, alpha: 0.94 * alpha).cgColor)
+        for f in 0..<flaps {
+            let fx = left + 1.8 + CGFloat(f) * flapW + 0.35
+            let fw = flapW - 0.7
+            let p = CGMutablePath()
+            p.move(to: CGPoint(x: fx, y: 15.2))
+            p.addLine(to: CGPoint(x: fx + fw, y: 15.2))
+            p.addLine(to: CGPoint(x: fx + fw + sway, y: 11.4))
+            p.addLine(to: CGPoint(x: fx + sway, y: 11.4))
+            p.closeSubpath()
+            ctx.addPath(p)
+            ctx.fillPath()
+        }
+
+        // 軒先の小さな赤提灯
+        let lc = CGPoint(x: left - 1.0 + sway * 0.5, y: 12.6)
+        ctx.setFillColor(NSColor(calibratedRed: 0.98, green: 0.24, blue: 0.18, alpha: 0.96 * alpha).cgColor)
+        ctx.fillEllipse(in: CGRect(x: lc.x - 1.4, y: lc.y - 2.0, width: 2.8, height: 4.0))
+
+        // 丸椅子に座ってラーメンをすするお客さん（1〜2人）
+        let guestOffsets: [CGFloat] = stall.guestCount >= 2 ? [-5.2, 5.2] : [-4.5]
+        for (idx, ox) in guestOffsets.enumerated() {
+            let gx = cx + ox
+            let slurp = max(0, sin(stall.phase * 1.8 + CGFloat(idx) * 2.3)) * 0.7
+            // 丸椅子
+            ctx.setStrokeColor(NSColor(calibratedRed: 0.34, green: 0.24, blue: 0.18, alpha: 0.88 * alpha).cgColor)
+            ctx.setLineWidth(0.9)
+            ctx.beginPath()
+            ctx.move(to: CGPoint(x: gx - 1.2, y: 0))
+            ctx.addLine(to: CGPoint(x: gx - 1.0, y: 4.2))
+            ctx.move(to: CGPoint(x: gx + 1.2, y: 0))
+            ctx.addLine(to: CGPoint(x: gx + 1.0, y: 4.2))
+            ctx.strokePath()
+            // 客シルエット
+            ctx.setFillColor(NSColor(calibratedRed: 0.18, green: 0.20, blue: 0.28, alpha: 0.94 * alpha).cgColor)
+            ctx.fill(CGRect(x: gx - 1.6, y: 3.6, width: 3.2, height: 5.0))
+            ctx.fillEllipse(in: CGRect(x: gx - 1.5, y: 8.6 - slurp, width: 3.0, height: 3.0))
+        }
 
         ctx.restoreGState()
     }

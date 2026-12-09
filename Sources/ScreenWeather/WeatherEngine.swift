@@ -342,6 +342,7 @@ final class WeatherEngine {
             life: 0,
             maxLife: CGFloat.random(in: 0.55...0.95)
         ))
+        town.notifyMeteor()
     }
 
     func clearSnow() {
