@@ -1051,9 +1051,10 @@ final class MiniTownEngine {
 
         let activeCarLimit = max(1, Int(round(CGFloat(cars.count) * profile.activeCarRatio)))
         for i in 0..<cars.count {
+            let isNightPatrol = cars[i].isPatrolCar && (resolvedTime == .night || resolvedTime == .lateNight)
             if cars[i].isOffDuty {
-                let patrolAllowed = !cars[i].isPatrolCar || (resolvedTime == .night || resolvedTime == .lateNight)
-                if i < activeCarLimit && patrolAllowed {
+                let shouldActivate = cars[i].isPatrolCar ? isNightPatrol : (i < activeCarLimit)
+                if shouldActivate {
                     cars[i].isOffDuty = false
                     cars[i].x = cars[i].direction > 0 ? -80 : size.width + 80
                     cars[i].currentSpeed = cars[i].speed
@@ -1133,11 +1134,11 @@ final class MiniTownEngine {
             cars[i].x += cars[i].direction * cars[i].currentSpeed * dt
 
             if cars[i].direction > 0 && cars[i].x > size.width + 90 {
-                let patrolAllowed = !cars[i].isPatrolCar || (resolvedTime == .night || resolvedTime == .lateNight)
-                if i >= activeCarLimit || !patrolAllowed { cars[i].isOffDuty = true } else { cars[i].x = -90 }
+                let keepActive = cars[i].isPatrolCar ? isNightPatrol : (i < activeCarLimit)
+                if !keepActive { cars[i].isOffDuty = true } else { cars[i].x = -90 }
             } else if cars[i].direction < 0 && cars[i].x < -90 {
-                let patrolAllowed = !cars[i].isPatrolCar || (resolvedTime == .night || resolvedTime == .lateNight)
-                if i >= activeCarLimit || !patrolAllowed { cars[i].isOffDuty = true } else { cars[i].x = size.width + 90 }
+                let keepActive = cars[i].isPatrolCar ? isNightPatrol : (i < activeCarLimit)
+                if !keepActive { cars[i].isOffDuty = true } else { cars[i].x = size.width + 90 }
             }
         }
 
@@ -2182,8 +2183,9 @@ final class MiniTownEngine {
                         sx += (sx < width * 0.5 ? 34 : -34)
                         nudged = true
                     }
-                    for b in buildings where b.hasShop && abs((b.x + b.shopDoorOffset) - sx) < 34 {
-                        sx += (sx < width * 0.5 ? 38 : -38)
+                    for b in buildings where (b.hasShop && abs((b.x + b.shopDoorOffset) - sx) < 34)
+                        || (b.isFamilyHouse && abs((b.x + b.width * 0.5) - sx) < (b.width * 0.5 + 24)) {
+                        sx += (sx < width * 0.5 ? 42 : -42)
                         nudged = true
                     }
                     if !nudged { break }
@@ -2201,32 +2203,35 @@ final class MiniTownEngine {
             var nudged = false
             for stop in stops where abs(stop.x - clkX) < 46 { clkX += 48; nudged = true }
             for tree in trees where abs(tree.x - clkX) < 28 { clkX += 32; nudged = true }
-            for b in buildings where b.hasShop && abs((b.x + b.shopDoorOffset) - clkX) < 28 { clkX += 32; nudged = true }
+            for b in buildings where (b.hasShop && abs((b.x + b.shopDoorOffset) - clkX) < 28)
+                || (b.isFamilyHouse && abs((b.x + b.width * 0.5) - clkX) < (b.width * 0.5 + 18)) { clkX += 34; nudged = true }
             if !nudged { break }
         }
         streetClockX = max(55, min(width - 55, clkX))
 
-        // Street lamps spaced nicely along the sidewalk (avoid crowding stops/clock/trees)
+        // Street lamps spaced nicely along the sidewalk (avoid crowding stops/clock/trees/family house)
         var lx: CGFloat = CGFloat.random(in: 65...110)
         while lx < width - 55 {
             let crowded = stops.contains(where: { abs($0.x - lx) < 34 })
                 || abs(streetClockX - lx) < 28
                 || trees.contains(where: { abs($0.x - lx) < 18 })
+                || buildings.contains(where: { $0.isFamilyHouse && abs(($0.x + $0.width * 0.5) - lx) < ($0.width * 0.5 + 10) })
             if !crowded {
                 lamps.append(StreetLamp(x: lx, height: CGFloat.random(in: 32...38)))
             }
             lx += CGFloat.random(in: 160...235)
         }
 
-        // 小さな信号機（各スペースに1基目安、電停やお店のドアと重ならない位置に配置）
+        // 小さな信号機（各スペースに1基目安、電停・お店のドア・家族の家・街灯と重ならない位置に配置）
         let signalCount = max(1, min(6, screenUnits))
         let unitSpan = width / CGFloat(signalCount)
         for sIdx in 0..<signalCount {
             var tx = CGFloat(sIdx) * unitSpan + unitSpan * 0.62
-            for _ in 0..<5 {
+            for _ in 0..<7 {
                 var nudged = false
                 for stop in stops where abs(stop.x - tx) < 42 { tx += 46; nudged = true }
-                for b in buildings where (b.hasShop || b.isFamilyHouse) && abs((b.x + b.width * 0.5) - tx) < 34 { tx += 38; nudged = true }
+                for b in buildings where (b.hasShop || b.isFamilyHouse) && abs((b.x + b.width * 0.5) - tx) < (b.width * 0.5 + 16) { tx += 40; nudged = true }
+                for l in lamps where abs(l.x - tx) < 20 { tx += 24; nudged = true }
                 if abs(streetClockX - tx) < 32 { tx += 36; nudged = true }
                 if !nudged { break }
             }
@@ -2235,16 +2240,17 @@ final class MiniTownEngine {
             trafficLights.append(TownTrafficLight(x: tx, phase: initPhase, timer: CGFloat.random(in: 4.0...9.0)))
         }
 
-        // 深夜のラーメン屋台（ネオン街の各スペースに1台、ホテルや酒場ドアから少し離して配置）
+        // 深夜のラーメン屋台（ネオン街の各スペースに1台、お店・信号・時計・街灯と重ならない位置に配置）
         if isNeon {
             let stallCount = max(1, min(4, screenUnits))
             let stallSpan = width / CGFloat(stallCount)
             for idx in 0..<stallCount {
                 var rx = CGFloat(idx) * stallSpan + stallSpan * 0.36
-                for _ in 0..<5 {
+                for _ in 0..<8 {
                     var nudged = false
                     for b in buildings where b.hasShop && abs((b.x + b.shopDoorOffset) - rx) < 36 { rx += 40; nudged = true }
                     for sig in trafficLights where abs(sig.x - rx) < 34 { rx += 38; nudged = true }
+                    for l in lamps where abs(l.x - rx) < 24 { rx += 28; nudged = true }
                     if abs(streetClockX - rx) < 34 { rx += 38; nudged = true }
                     if !nudged { break }
                 }

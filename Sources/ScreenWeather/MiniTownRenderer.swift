@@ -2792,22 +2792,26 @@ extension MiniTownEngine {
         let hour = hMod < 0 ? hMod + 24.0 : hMod
         let phase = b.familyPhase
 
-        let padX: CGFloat = 4.5
-        let midGapX: CGFloat = 4.0
-        let totalW = b.width - padX * 2 - midGapX
-        guard totalW >= 32, b.height >= 42 else { return }
+        let padX: CGFloat = 4.0
+        let midGapTop: CGFloat = 4.0
+        let doorGapBottom: CGFloat = 8.4 // 1階中央に玄関ドアを綺麗に収めるスペース
+        let totalTopW = b.width - padX * 2 - midGapTop
+        let totalBotW = b.width - padX * 2 - doorGapBottom
+        guard totalTopW >= 32, totalBotW >= 28, b.height >= 42 else { return }
 
-        let wL = totalW * 0.52
-        let wR = totalW * 0.48
-        let y1: CGFloat = 5.0
-        let h1 = min(17.0, max(12.5, (b.height - 15.0) * 0.50))
+        let wTopL = totalTopW * 0.52
+        let wTopR = totalTopW * 0.48
+        let wBotL = totalBotW * 0.50
+        let wBotR = totalBotW * 0.50
+        let y1: CGFloat = 4.5
+        let h1 = min(16.5, max(12.0, (b.height - 15.0) * 0.48))
         let y2 = y1 + h1 + 5.5
         let h2 = min(16.5, max(11.5, b.height - y2 - 4.5))
 
-        let kitchenRect = CGRect(x: b.x + padX, y: y1, width: wL, height: h1)
-        let livingRect  = CGRect(x: b.x + padX + wL + midGapX, y: y1, width: wR, height: h1)
-        let bathRect    = CGRect(x: b.x + padX, y: y2, width: wL, height: h2)
-        let studyRect   = CGRect(x: b.x + padX + wL + midGapX, y: y2, width: wR, height: h2)
+        let kitchenRect = CGRect(x: b.x + padX, y: y1, width: wBotL, height: h1)
+        let livingRect  = CGRect(x: b.x + padX + wBotL + doorGapBottom, y: y1, width: wBotR, height: h1)
+        let bathRect    = CGRect(x: b.x + padX, y: y2, width: wTopL, height: h2)
+        let studyRect   = CGRect(x: b.x + padX + wTopL + midGapTop, y: y2, width: wTopR, height: h2)
 
         ctx.saveGState()
         ctx.setLineCap(.round)
@@ -3577,9 +3581,9 @@ extension MiniTownEngine {
 
             let coreColor = NSColor(
                 calibratedRed: 1.0,
-                green: 0.94 - lowSun * 0.24,
-                blue: 0.78 - lowSun * 0.42,
-                alpha: 0.88 * sunVis
+                green: 0.86 - lowSun * 0.24,
+                blue: 0.46 - lowSun * 0.24,
+                alpha: 0.90 * sunVis
             )
             let haloColor = NSColor(
                 calibratedRed: 1.0,
@@ -3861,8 +3865,8 @@ extension MiniTownEngine {
         ctx.saveGState()
 
         // 濡れた歩道・車道のほのかな鏡面ベース
-        ctx.setFillColor(NSColor(calibratedRed: 0.10, green: 0.14, blue: 0.22, alpha: 0.22 * wet).cgColor)
-        ctx.fill(CGRect(x: viewportOffsetX, y: 0, width: viewportWidth, height: 4.0))
+        ctx.setFillColor(NSColor(calibratedRed: 0.10, green: 0.14, blue: 0.22, alpha: 0.24 * wet).cgColor)
+        ctx.fill(CGRect(x: viewportOffsetX, y: 0, width: viewportWidth, height: 4.6))
 
         let glowFactor = max(0.20, lighting.lampGlowAlpha)
         func drawShimmer(x: CGFloat, width w: CGFloat, color: NSColor, strength: CGFloat) {
@@ -3870,9 +3874,9 @@ extension MiniTownEngine {
             guard sAlpha > 0.02 else { return }
             let shimmer = 0.85 + 0.15 * sin(clock * 3.8 + x * 0.15)
             ctx.setFillColor(color.withAlphaComponent(sAlpha * shimmer).cgColor)
-            ctx.fillEllipse(in: CGRect(x: x - w * 0.5, y: 0.2, width: w, height: 3.2))
+            ctx.fillEllipse(in: CGRect(x: x - w * 0.5, y: 0.2, width: w, height: 4.0))
             ctx.setFillColor(color.withAlphaComponent(sAlpha * 0.55 * shimmer).cgColor)
-            ctx.fill(CGRect(x: x - w * 0.28, y: 0.0, width: w * 0.56, height: 2.0))
+            ctx.fill(CGRect(x: x - w * 0.30, y: 0.0, width: w * 0.60, height: 2.3))
         }
 
         // 街灯の温かい反射
@@ -3891,9 +3895,15 @@ extension MiniTownEngine {
             }
         }
 
-        // お店の軒先反射
-        for b in buildings where b.depthLayer == 1 && b.hasShop && b.x + b.width >= visMinX && b.x <= visMaxX {
+        // お店＆家族の家の軒先反射
+        for b in buildings where b.depthLayer == 1 && (b.hasShop || b.isFamilyHouse) && b.x + b.width >= visMinX && b.x <= visMaxX {
             let cx = b.x + b.width * 0.5
+            if b.isFamilyHouse {
+                if lighting.lampGlowAlpha > 0.18 {
+                    drawShimmer(x: cx, width: b.width * 0.72, color: NSColor(calibratedRed: 1.0, green: 0.84, blue: 0.52, alpha: 1.0), strength: 0.24 * glowFactor)
+                }
+                continue
+            }
             switch b.shopKind {
             case .hotel:
                 if lighting.lampGlowAlpha > 0.18 {

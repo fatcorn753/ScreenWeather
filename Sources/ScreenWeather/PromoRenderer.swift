@@ -807,4 +807,175 @@ enum PromoRenderer {
         let t = max(0, min(1, (x - edge0) / max(0.0001, edge1 - edge0)))
         return t * t * (3 - 2 * t)
     }
+
+    /// 住宅街・ネオン街の長時間挙動ログ＋拡大スクリーンショットを採取するビジュアル監査ツール
+    static func runAudit(outputDir: String) {
+        try? FileManager.default.createDirectory(atPath: outputDir, withIntermediateDirectories: true)
+        let screenW: CGFloat = 1440
+        let screenH: CGFloat = 810
+        let worldW: CGFloat = screenW * 3.0 // 3-Space multi-space town!
+
+        let state = WeatherState()
+        state.isAppEnabled = true
+        state.intensity = 0.62
+        state.wind = 0.12
+        state.opacity = 0.90
+        state.windowInteractionEnabled = false
+        state.mouseInteractionEnabled = false
+        state.umbrellaEnabled = false
+        state.glassDropsEnabled = false
+        state.townEnabled = true
+        state.townCelestialEnabled = true
+        state.lightModeEnabled = false
+
+        let canvas = WeatherCanvasView(offscreenFrame: CGRect(x: 0, y: 0, width: screenW, height: screenH), state: state)
+        let engine = canvas.engine
+        engine.managesOwnTownSize = false
+        engine.isTownOwner = true
+        engine.townOffsetX = 0
+        engine.town.resize(to: CGSize(width: worldW, height: screenH))
+
+        let dt: CGFloat = 1.0 / 60.0
+        func snap() -> WeatherSettingsSnapshot {
+            WeatherSettingsSnapshot(
+                weather: state.weather,
+                intensity: CGFloat(state.intensity),
+                wind: CGFloat(state.wind),
+                opacity: CGFloat(state.opacity),
+                windowInteractionEnabled: false,
+                mouseInteractionEnabled: false,
+                umbrellaEnabled: false,
+                glassDropsEnabled: false,
+                townEnabled: true,
+                townTheme: state.townTheme,
+                townTimeMode: state.townTimeMode,
+                snowAccumulationEnabled: true,
+                lite: false,
+                celestialEnabled: true
+            )
+        }
+
+        func saveStrip(name: String, focusX: CGFloat, zoom: CGFloat = 2.0, bg: NSColor) {
+            let outW = 1920
+            let outH = 420
+            let cs = CGColorSpaceCreateDeviceRGB()
+            let bi = CGBitmapInfo.byteOrder32Little.rawValue | CGImageAlphaInfo.premultipliedFirst.rawValue
+            guard let ctx = CGContext(data: nil, width: outW, height: outH, bitsPerComponent: 8, bytesPerRow: 0, space: cs, bitmapInfo: bi) else { return }
+            ctx.setFillColor(bg.cgColor)
+            ctx.fill(CGRect(x: 0, y: 0, width: outW, height: outH))
+
+            ctx.saveGState()
+            let scale = zoom
+            let viewW = CGFloat(outW) / scale
+            let clampedOffset = max(0, min(worldW - viewW, focusX - viewW * 0.5))
+            ctx.scaleBy(x: scale, y: scale)
+            engine.town.draw(
+                in: ctx,
+                globalOpacity: 0.92,
+                weather: state.weather,
+                timeMode: state.townTimeMode,
+                viewportOffsetX: clampedOffset,
+                viewportWidth: viewW,
+                groundSnowHeight: { _ in 0 }
+            )
+            ctx.restoreGState()
+
+            if let img = ctx.makeImage() {
+                let rep = NSBitmapImageRep(cgImage: img)
+                if let png = rep.representation(using: .png, properties: [:]) {
+                    let url = URL(fileURLWithPath: outputDir).appendingPathComponent(name)
+                    try? png.write(to: url)
+                }
+            }
+        }
+
+        func checkClusterAndStats(label: String, seconds: Int) {
+            var maxCluster = 0
+            var maxClusterX: CGFloat = 0
+            var hailStarts = 0
+            var taxiBoardings = 0
+            var prevHailers = Set<UUID>()
+            var prevBoarders = Set<UUID>()
+            var maxBrakingCars = 0
+            var shelterMax = 0
+            var overlapWarnings: [String] = []
+
+            let t = engine.town
+            // Static prop overlap check
+            for sig in t.trafficLights {
+                for l in t.lamps where abs(l.x - sig.x) < 12 {
+                    overlapWarnings.append("Signal@\(Int(sig.x)) overlaps Lamp@\(Int(l.x))")
+                }
+                for st in t.ramenStalls where abs(st.x - sig.x) < 22 {
+                    overlapWarnings.append("Signal@\(Int(sig.x)) overlaps Ramen@\(Int(st.x))")
+                }
+            }
+            for st in t.ramenStalls {
+                for l in t.lamps where abs(l.x - st.x) < 18 {
+                    overlapWarnings.append("Ramen@\(Int(st.x)) overlaps Lamp@\(Int(l.x))")
+                }
+            }
+
+            for frame in 0..<(seconds * 60) {
+                engine.step(dt: dt, settings: snap())
+                if frame % 30 == 0 {
+                    let visible = t.people.filter { !$0.isOffDuty && !$0.isMergedIntoCouple && !$0.isInShop && !$0.isRiding && $0.fade > 0.5 }
+                    for p in visible {
+                        let near = visible.filter { abs($0.x - p.x) < 16 }.count
+                        if near > maxCluster {
+                            maxCluster = near
+                            maxClusterX = p.x
+                        }
+                    }
+                    let curHailers = Set(t.people.filter { $0.isHailingTaxi }.map { $0.id })
+                    hailStarts += curHailers.subtracting(prevHailers).count
+                    prevHailers = curHailers
+
+                    let curBoarders = Set(t.people.filter { $0.isBoardingTaxi }.map { $0.id })
+                    taxiBoardings += curBoarders.subtracting(prevBoarders).count
+                    prevBoarders = curBoarders
+
+                    maxBrakingCars = max(maxBrakingCars, t.cars.filter { !$0.isOffDuty && $0.isBraking }.count)
+                    shelterMax = max(shelterMax, t.people.filter { $0.isShelteringRain }.count)
+                }
+            }
+
+            print("=== AUDIT: \(label) (\(seconds)s) ===")
+            print("  people=\(t.people.count) cars=\(t.cars.count) signals=\(t.trafficLights.count) ramen=\(t.ramenStalls.count) lamps=\(t.lamps.count)")
+            print("  maxCluster(within 16pt)=\(maxCluster) @x=\(Int(maxClusterX)) | shelterMax=\(shelterMax)")
+            print("  hailStarts=\(hailStarts) taxiBoardings=\(taxiBoardings) maxBrakingCars=\(maxBrakingCars)")
+            print("  overlaps=\(overlapWarnings.isEmpty ? "none" : overlapWarnings.joined(separator: "; "))")
+        }
+
+        // 1. Residential: Rain + Night (checks wet road reflections, family house dinner/shower/study, rain shelter, traffic light)
+        state.townTheme = .residential
+        state.weather = .rain
+        state.townTimeMode = .night
+        checkClusterAndStats(label: "Residential Rain Night", seconds: 35)
+        let famX = engine.town.buildings.first(where: { $0.isFamilyHouse }).map { $0.x + $0.width * 0.5 } ?? 720
+        saveStrip(name: "01_res_rain_night_family.png", focusX: famX, zoom: 2.2, bg: NSColor(calibratedRed: 0.05, green: 0.07, blue: 0.13, alpha: 1))
+
+        // 2. Residential: Day + Clear (checks visibility on bright/white window background!)
+        state.weather = .off
+        state.townTimeMode = .day
+        for _ in 0..<180 { engine.step(dt: dt, settings: snap()) }
+        saveStrip(name: "02_res_day_bright_bg.png", focusX: famX, zoom: 2.0, bg: NSColor(calibratedRed: 0.94, green: 0.95, blue: 0.97, alpha: 1))
+
+        // 3. Neon District: Rain + Night (checks neon reflections, ramen stall, patrol car, taxi hailing, hotel, signals)
+        state.townTheme = .neon
+        state.weather = .rain
+        state.townTimeMode = .night
+        checkClusterAndStats(label: "Neon Rain Night", seconds: 50)
+        let ramenX = engine.town.ramenStalls.first?.x ?? 620
+        saveStrip(name: "03_neon_rain_night_ramen.png", focusX: ramenX, zoom: 2.2, bg: NSColor(calibratedRed: 0.04, green: 0.04, blue: 0.10, alpha: 1))
+
+        let hotelX = engine.town.buildings.first(where: { $0.hasShop && $0.shopKind == .hotel }).map { $0.x + $0.width * 0.5 } ?? 900
+        saveStrip(name: "04_neon_rain_night_hotel.png", focusX: hotelX, zoom: 2.2, bg: NSColor(calibratedRed: 0.04, green: 0.04, blue: 0.10, alpha: 1))
+
+        // 4. Neon District: Clear + Late Night (checks touts, flirter, patrol car, ramen stall)
+        state.weather = .off
+        state.townTimeMode = .lateNight
+        checkClusterAndStats(label: "Neon Clear LateNight", seconds: 40)
+        saveStrip(name: "05_neon_clear_latenight.png", focusX: ramenX + 180, zoom: 2.2, bg: NSColor(calibratedRed: 0.03, green: 0.03, blue: 0.08, alpha: 1))
+    }
 }
